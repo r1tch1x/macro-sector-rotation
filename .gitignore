@@ -1,0 +1,10 @@
+.env
+*.env
+data/raw/
+data/processed/
+outputs/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+.pytest_cache/
