@@ -8,7 +8,14 @@ import pandas as pd
 import pytest
 
 from src.config import FRED_API_KEY_ENV, fred_api_key, load_config
-from src.data_loader import load_snapshot, sha256, write_snapshot
+from src.data_loader import (
+    SnapshotIntegrityError,
+    load_snapshot,
+    sha256,
+    verify_manifest,
+    verify_snapshot,
+    write_snapshot,
+)
 
 
 @pytest.fixture
@@ -71,6 +78,74 @@ def test_missing_pinned_snapshot_fails_loudly(temp_cfg):
     pinned_cfg = dataclasses.replace(temp_cfg, snapshot_date="2023-01-01")
     with pytest.raises(FileNotFoundError, match="pins snapshot_date"):
         load_snapshot("prices", pinned_cfg)
+
+
+def test_altered_snapshot_is_refused_at_load(temp_cfg):
+    """Write-side immutability is not enough; the read side must verify (§4.1).
+
+    `write_snapshot` stops *this* code from overwriting a snapshot. It cannot
+    stop an editor, a stray `to_parquet`, or a half-restored backup. The
+    manifest hash is what makes the guarantee hold across time, so it is checked
+    before the file is read rather than only when someone thinks to audit.
+    """
+    df = pd.DataFrame({"a": [1.0, 2.0]}, index=pd.date_range("2020-01-01", periods=2))
+    path = write_snapshot(df, "prices", temp_cfg, pull_date=pd.Timestamp("2024-05-01"))
+
+    load_snapshot("prices", temp_cfg)  # intact: must not raise
+
+    tampered = pd.DataFrame({"a": [1.0, 99.0]}, index=pd.date_range("2020-01-01", periods=2))
+    tampered.to_parquet(path)
+
+    with pytest.raises(SnapshotIntegrityError, match="does not match its manifest"):
+        load_snapshot("prices", temp_cfg)
+
+
+def test_unrecorded_snapshot_is_refused(temp_cfg):
+    """A snapshot outside the manifest is unattributable, so it is not usable."""
+    df = pd.DataFrame({"a": [1.0]}, index=pd.date_range("2020-01-01", periods=1))
+    write_snapshot(df, "prices", temp_cfg, pull_date=pd.Timestamp("2024-05-01"))
+
+    # A file that appeared without going through `write_snapshot`.
+    stray = temp_cfg.raw_dir / "prices_20240701.parquet"
+    df.to_parquet(stray)
+
+    with pytest.raises(SnapshotIntegrityError, match="not recorded"):
+        load_snapshot("prices", temp_cfg)
+
+
+def test_verify_snapshot_returns_the_digest_when_intact(temp_cfg):
+    df = pd.DataFrame({"a": [1.0]}, index=pd.date_range("2020-01-01", periods=1))
+    path = write_snapshot(df, "prices", temp_cfg, pull_date=pd.Timestamp("2024-05-01"))
+
+    assert verify_snapshot(path, temp_cfg) == sha256(path)
+
+
+def test_verify_manifest_reports_absent_files_without_raising(temp_cfg):
+    """`data/raw/` is gitignored, so a fresh clone has the history without the bytes.
+
+    That is normal and must be reported, not raised on — only reading an altered
+    file is fatal.
+    """
+    df = pd.DataFrame({"a": [1.0]}, index=pd.date_range("2020-01-01", periods=1))
+    path = write_snapshot(df, "prices", temp_cfg, pull_date=pd.Timestamp("2024-05-01"))
+
+    status = verify_manifest(temp_cfg)
+    assert status.iloc[0].present and status.iloc[0].matches
+
+    path.unlink()
+    absent = verify_manifest(temp_cfg)
+    assert not absent.iloc[0].present
+    assert not absent.iloc[0].matches
+
+
+def test_the_committed_manifest_matches_the_snapshots_on_disk(cfg):
+    """The real `data/raw/` must be internally consistent, when it is present."""
+    status = verify_manifest(cfg)
+    if status.empty or not status.present.any():
+        pytest.skip("No local snapshot; run `python scripts/fetch_data.py`.")
+
+    mismatched = status[status.present & ~status.matches]
+    assert mismatched.empty, f"Snapshot(s) altered since the pull: {list(mismatched.filename)}"
 
 
 def test_config_contains_no_secret():

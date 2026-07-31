@@ -37,6 +37,16 @@ MANIFEST_COLUMNS = [
 _SNAPSHOT_RE = re.compile(r"^(?P<kind>[a-z_]+)_(?P<date>\d{8})\.parquet$")
 
 
+class SnapshotIntegrityError(RuntimeError):
+    """A snapshot on disk disagrees with `MANIFEST.csv`.
+
+    `data/raw/` is gitignored, so the manifest is the only tracked evidence of
+    what a historical run actually read (§4.1, v2.1). A file whose hash has
+    drifted is therefore not a recoverable condition: any result derived from it
+    is unattributable, and the run must stop rather than quietly proceed.
+    """
+
+
 # --------------------------------------------------------------------------
 # Fetching (network)
 # --------------------------------------------------------------------------
@@ -160,11 +170,18 @@ def write_snapshot(
     return path
 
 
-def load_snapshot(kind: str, cfg: Config) -> tuple[pd.DataFrame, Path]:
+def load_snapshot(kind: str, cfg: Config, verify: bool = True) -> tuple[pd.DataFrame, Path]:
     """Load the pinned snapshot, or the newest if `snapshot_date` is null.
 
     Returns `(df, path)` so callers can record provenance in their outputs —
     every artifact should be traceable to the exact pull it came from.
+
+    The file's SHA256 is checked against `MANIFEST.csv` before it is read.
+    Immutability was previously enforced only on the *write* side, which stops
+    this code from overwriting a snapshot but not a stray `to_parquet`, an
+    editor, or a partially restored backup from changing one underneath a later
+    run. `verify=False` exists for tests that deliberately construct an
+    unrecorded snapshot; production paths leave it on.
     """
     available = find_snapshots(kind, cfg)
     if not available:
@@ -183,8 +200,81 @@ def load_snapshot(kind: str, cfg: Config) -> tuple[pd.DataFrame, Path]:
             )
         path = wanted
 
+    if verify:
+        verify_snapshot(path, cfg)
+
     df = pd.read_parquet(path)
     return df, path
+
+
+def read_manifest(cfg: Config) -> pd.DataFrame:
+    """The tracked snapshot manifest, or an empty frame if none exists yet."""
+    manifest_path = cfg.raw_dir / MANIFEST_NAME
+    if not manifest_path.exists():
+        return pd.DataFrame(columns=MANIFEST_COLUMNS)
+    return pd.read_csv(manifest_path)
+
+
+def verify_snapshot(path: Path, cfg: Config) -> str:
+    """Check one snapshot's SHA256 against the manifest; return the digest.
+
+    Raises `SnapshotIntegrityError` if the file is unrecorded or has changed.
+    An unrecorded file is treated as a failure rather than a warning: a snapshot
+    outside the manifest cannot be attributed to any pull, so a result derived
+    from it is not reproducible even in principle (§4.1).
+    """
+    manifest = read_manifest(cfg)
+    recorded = manifest[manifest.filename == path.name]
+
+    if recorded.empty:
+        raise SnapshotIntegrityError(
+            f"{path.name} is not recorded in {MANIFEST_NAME}. Snapshots are only "
+            "auditable through the manifest, which is the tracked half of the "
+            "immutability rule (DESIGN.md §4.1). Re-pull via "
+            "`python scripts/fetch_data.py`, which records what it writes."
+        )
+
+    digest = sha256(path)
+    expected = str(recorded.iloc[-1].sha256)
+    if digest != expected:
+        raise SnapshotIntegrityError(
+            f"{path.name} does not match its manifest entry.\n"
+            f"  manifest: {expected}\n"
+            f"  on disk:  {digest}\n"
+            "Snapshots are immutable (DESIGN.md §4.1). Any result computed from "
+            "this file is unattributable — restore the original or re-pull to a "
+            "new dated filename rather than continuing."
+        )
+    return digest
+
+
+def verify_manifest(cfg: Config) -> pd.DataFrame:
+    """Verify every snapshot on disk against the manifest.
+
+    Returns one row per manifest entry with `present` and `matches` flags rather
+    than raising, so a caller can report the whole picture at once. A manifest
+    row whose file is absent is normal — `data/raw/` is gitignored, so a fresh
+    clone has the history without the bytes.
+    """
+    manifest = read_manifest(cfg)
+    rows = []
+    for _, entry in manifest.iterrows():
+        path = cfg.raw_dir / str(entry.filename)
+        present = path.exists()
+        digest = sha256(path) if present else None
+        rows.append(
+            {
+                "filename": entry.filename,
+                "kind": entry.kind,
+                "present": present,
+                "matches": bool(present and digest == str(entry.sha256)),
+                "sha256_manifest": entry.sha256,
+                "sha256_on_disk": digest,
+            }
+        )
+    return pd.DataFrame(rows, columns=[
+        "filename", "kind", "present", "matches", "sha256_manifest", "sha256_on_disk"
+    ])
 
 
 def find_snapshots(kind: str, cfg: Config) -> list[Path]:

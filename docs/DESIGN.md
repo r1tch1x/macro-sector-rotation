@@ -165,6 +165,27 @@ uses a bar looser than 0.05, so the threshold cannot quietly drift back.
 
 ---
 
+## 2.5 Changes in v2.5, and why
+
+Amendments made during **Phase 1 (data pipeline hardening)**. None of them touches an estimation
+choice, a locked parameter, or the validation structure: they close gaps between what §4 and §16
+promise and what the code actually enforced, and they record which §16 items cannot yet be built.
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §4.1 | Snapshot integrity is verified **on read**, not only on write. `load_snapshot` checks the file's SHA256 against `MANIFEST.csv` before returning it and raises `SnapshotIntegrityError` on a mismatch or on a snapshot with no manifest entry. | `write_snapshot` refusing to overwrite stops *this code* from mutating a snapshot. It cannot stop an editor, a stray `to_parquet`, or a partially restored backup — and those are the cases where a historical result silently stops being reproducible. The manifest already recorded the hash; nothing was reading it. An unrecorded snapshot is refused rather than warned about, because a file outside the manifest cannot be attributed to any pull. |
+| 2 | §4.4 | Two structural gates added: **`month_index_wellformed`** (unique, sorted, month-end labels) and **`anchor_dates_valid`** (every anchor inside its own calendar month, ordered). | §4.3's alignment rule was covered by tests against the committed fixture but by nothing at all against a freshly built panel. An anchor leaking into month M+1 is look-ahead introduced upstream of every model, where no estimation-side test would see it. These assert a property of whatever panel is actually built. |
+| 3 | §5, §19 | **Feature 5 (momentum) is built in `src/features.py`** and carried in the panel as `mom{L}m_{ticker}`, for L ∈ {1, 3, 6, 12}. **L = 3 remains locked** for every headline result (§7.4); the other three exist solely to populate §12's specification grid. `sensitivity_model.fit_sensitivity` **raises** if handed a momentum feature. | Phase 0 deferred momentum to `forecast_model.py`, which left §16.1 item 7 with no subject and Phase 3 with feature construction still to do inside the modelling code. Momentum is a feature and belongs with the features; the two-model separation is preserved by making it an error to feed one to the Sensitivity Model, which is a stronger guarantee than the previous absence-by-convention. |
+| 4 | §19 | New module **`src/pipeline.py`**, defining the one supported way to obtain a panel: locate the pinned snapshot → verify its hash → build → run every §4.4 gate. `run_phase0.py`, `make_fixture.py`, and the test suite all call it. | Phase 0 assembled this sequence inline in two places, in different orders. The guarantee the project makes about its data is only as strong as the weakest path that produces a panel, so there is now one path and no `skip_validation` argument. |
+| 5 | §16.1, §16.2 | Each of the thirteen items now carries an explicit **status**: asserted at Phase 1, or pending with the phase and module that unblocks it. The pending ones exist as skipped tests naming their blocker, and each suite asserts its own status table is complete. | Eight of the thirteen are defined over predictions, portfolio weights, costs, or hedge betas — none of which exist before Phases 3–4. Writing the file with only the runnable subset present would read as full coverage of §16. A skip that names its blocker is a work item; a silent omission is a hole. |
+
+> **What this does not change.** No feature was added to or removed from §6.2's forecast
+> specification, the §7.4 selection grid is untouched, no locked parameter moved, and no gate
+> threshold changed. The Phase 0 hard gate reproduces bit-identically through the hardened path
+> (XLE t = +7.05; XLU F = 7.918, p = 0.00049).
+
+---
+
 ## 3. Universe
 
 ### Primary universe — 9 SPDR sector ETFs
@@ -204,6 +225,7 @@ The original five (XLF, XLK, XLE, XLI, XLU) remain available as a UI toggle and 
 - **Snapshot discipline:** every raw pull is written to `data/raw/prices_YYYYMMDD.parquet` with the pull date in the filename and never overwritten. All downstream code reads snapshots, not the live API. This makes results reproducible and prevents silent data revisions from changing historical output.
 - **Which snapshot** *(v2.1)*: `config.yaml: snapshot_date` pins it. `null` means "newest available"; a date string pins a specific pull, which is what a reproducible re-run uses. Immutability is enforced in code — `write_snapshot` raises if the target path already exists, rather than trusting convention.
 - **Audit trail** *(v2.1)*: `data/raw/` is gitignored, so the snapshots themselves are not portable. `data/raw/MANIFEST.csv` **is** tracked in git and records filename, SHA256, row count, date range, and pull timestamp for every snapshot ever written. That is what makes a historical run auditable after the fact. git-lfs was considered and rejected as unnecessary for a solo project.
+- **Verified on read** *(v2.5)*: `load_snapshot` recomputes the file's SHA256 and compares it to the manifest **before** returning the data, raising `SnapshotIntegrityError` on a mismatch or on a file with no manifest entry. Write-side immutability only prevents *this code* from overwriting a snapshot; it cannot prevent an editor, a stray `to_parquet`, or a half-restored backup, which are exactly the cases that make an old result silently irreproducible. `verify_manifest` reports the status of every recorded snapshot at once, and the run scripts print it. A manifest row whose file is simply absent is normal — `data/raw/` is gitignored, so a fresh clone has the history without the bytes — and is reported rather than raised on.
 
 ### 4.2 Macro series (FRED)
 
@@ -295,6 +317,8 @@ For each calendar month M:
 - Any macro level that is non-finite
 - **Any non-positive oil price** — WTI printed negative on 2020-04-20, and `Oil_t/Oil_{t-1} − 1` is meaningless with non-positive values. Month-end sampling should avoid it, but assert explicitly rather than assume. If a non-positive month-end value ever appears, the oil feature for that month is set to `NaN` and the month is flagged, never silently computed.
 - Fewer than 250 usable monthly observations **in the full built panel**
+- **A malformed month index** *(v2.5)* — labels must be unique, sorted, and month-end timestamps. A duplicate or out-of-order label would reorder or double-count observations inside a fit window, producing a plausible wrong answer rather than an error.
+- **An anchor date outside its own month** *(v2.5)* — every `anchor_date` must fall within the calendar month it labels, and anchors must be ordered. §4.3 is tested against the committed fixture; this gate asserts it against whatever panel is actually built, because an anchor leaking into month M+1 is look-ahead introduced upstream of every model, where no estimation-side test would catch it.
 
 > **Gap rule vs. incomplete-month rule** *(v2.1)*. These two were in conflict as originally written: §4.3 step 4 excludes a month whose macro data is missing, and that exclusion then tripped this section's "any gap in the monthly index" hard failure. The distinction is now explicit:
 >
@@ -346,6 +370,22 @@ with **L = 3 months locked.**
 *Plain English:* has this sector been beating or lagging the market over the last three months? Included because past relative performance often persists, and this captures information the macro variables miss.
 
 > v1 offered both a ratio and a difference form. Use the **difference only**; delete the ratio. They are different features and having both in the spec is an ambiguity the implementer would have to guess at.
+
+> **Where it is built** *(v2.5)*. Momentum is constructed in `src/features.py` alongside features
+> 1–4 and carried in the panel as `mom{L}m_{ticker}`. Four lookbacks are computed, L ∈ {1, 3, 6,
+> 12}: **L = 3 is locked** for every headline result per §7.4, and the other three exist solely to
+> populate §12's specification-uncertainty grid — they are never selected on.
+>
+> The window is **inclusive of month t and reaches only backwards**, so the lag that makes §6.2
+> predictive lives in the model, not in the feature. A momentum column silently shifted back one
+> month would pass every "no future data" check while quietly answering a different question, so
+> `tests/test_no_lookahead.py` asserts both directions: nothing after t may move it, and a change
+> *at* t must.
+>
+> Building it here rather than inside `forecast_model.py` keeps feature construction in one place.
+> The two-model separation (§6.1) is preserved by enforcement rather than by absence:
+> `fit_sensitivity` **raises** if handed a feature whose name marks it as momentum, so a stray edit
+> to `config.yaml` cannot mix them.
 
 ---
 
@@ -816,6 +856,20 @@ Rules:
 7. Momentum at month `t` uses returns through `t` only.
 8. Rolling beta for the hedged variant uses trailing data only.
 
+**Status by phase** *(v2.5)*. Most of these are defined over machinery that does not exist until
+Phases 3–4. Each item is either asserted or present as a skipped test naming the module that
+unblocks it, so a pending protection is a visible work item rather than a silent hole. The suite
+asserts its own status table is complete, so an item cannot be dropped unnoticed.
+
+| Item | Status after Phase 1 | Form it takes |
+|---|---|---|
+| 1 | **asserted**, plus a pending clause | Rewriting all prices, or all macro, after T leaves every panel value at or before T bit-identical; and rewriting every month after a fit window leaves every fitted sensitivity coefficient identical. The prediction and portfolio-weight clauses await Phases 3 and 4. |
+| 2 | **asserted** | The stored (μ, σ) are the fit window's own moments, not the full panel's, and `beta_standardized = beta_relative × σ_window`. Phase 3's rolling standardizer needs its own case. |
+| 3 | **asserted as period isolation** | The Sensitivity Model is contemporaneous, so "training precedes prediction" has no subject yet; the Phase 1 analogue is that months outside the named period — before it as well as after — cannot reach the fit. Also asserts no pre-test window resolves past 2015 and the fixture cannot reach 2016. |
+| 4, 5, 8 | **pending Phase 4** | `src/portfolio.py`, `src/costs.py`, `src/risk_decomposition.py`. |
+| 6 | **asserted** | A macro hole wider than the lookback yields `NaN` and one logged exclusion, keeps its row, is never filled forward, and is dropped at estimation. |
+| 7 | **asserted** | Matches the §5 formula by hand; unchanged by any return after t; *changed* by the return at t; `NaN` until the window is full; the panel's own columns reproduce the definition. |
+
 ### 16.2 Sanity tests (`tests/test_sanity.py`) — new
 
 These catch entire categories of bugs that look-ahead tests miss:
@@ -825,6 +879,30 @@ These catch entire categories of bugs that look-ahead tests miss:
 3. **Zero-signal test.** Set all features to zero. Predictions must equal the intercept and rankings must be arbitrary but stable.
 4. **Cost monotonicity.** Net return must be strictly decreasing in the cost parameter.
 5. **Weight identity.** Long weights sum to +0.5, short to −0.5, absolute weights to 1.0, in every month — **for dollar-neutral breadths only**. *(v2.1: parameterize this by breadth. The `long-only-2` configuration in §12's grid is not dollar-neutral and must assert its own identity — long weights sum to 1.0, no shorts — rather than failing this one.)*
+
+**Status by phase** *(v2.5)*. All five are defined over the backtest engine, so all five are pending
+Phase 4. Item 1's logic does, however, apply to what Phase 1 has, and that version runs now:
+permuting a sector's returns against the features must collapse the XLE-on-oil gate from t = +7.05
+to insignificance. Item 3 likewise runs against the estimator — zeroed features must reduce the fit
+to its intercept.
+
+Three further sanity checks with no §16.2 counterpart were added in Phase 1, all aimed at the one
+claim Phase 0 rests on — that XLE-on-oil reflects real month-by-month alignment rather than an
+artifact of the fitting code. **A hard gate nothing can fail is not a gate.**
+
+- **Scrambled alignment.** Permuting the feature block against returns must destroy the
+  relationship; so must lagging every feature by one month. This is what a broken §4.3 anchor, a
+  stale carry-forward, or a misjoined index would look like.
+- **Specificity.** XLE must be the largest oil loading by coefficient magnitude, positive, and clear
+  of the next sector — measured on the **coefficient**, not the t-statistic, because a t conflates
+  effect size with residual volatility and other sectors have genuinely significant oil loadings
+  (XLY at t = −3.5 is consumer discretionary hurt by fuel costs, which is economics). Signs must be
+  heterogeneous across sectors: a broadcast or positional-join bug gives all nine the same loading
+  and so cannot produce both.
+- **Label integrity.** Swapping two sectors' return columns must move the oil loading with the data,
+  proving the panel joins by label rather than by position.
+
+The suite asserts its own status table is complete, so an item cannot be dropped unnoticed.
 
 ### 16.3 Sensitivity Model sign checks (`tests/test_expected_signs.py`)
 
@@ -968,9 +1046,10 @@ macro-sector-rotation/
 │   └── run_research.py            # Precomputes everything in outputs/
 ├── src/
 │   ├── config.py                  # Config load; FRED key from env only
-│   ├── data_loader.py
+│   ├── data_loader.py             # Snapshots; SHA256 verified on read (v2.5)
 │   ├── data_validation.py
-│   ├── features.py
+│   ├── pipeline.py                # The one validated build path (v2.5)
+│   ├── features.py                # Incl. §5 Feature 5 momentum (v2.5)
 │   ├── sensitivity_model.py       # Contemporaneous
 │   ├── forecast_model.py          # Lagged
 │   ├── event_study.py
@@ -983,7 +1062,7 @@ macro-sector-rotation/
 │   └── metrics.py                 # Includes bootstrap_ci
 ├── tests/
 │   ├── fixtures/
-│   │   └── monthly_panel_1999_2010.csv   # Dev period only; tracked
+│   │   └── monthly_panel_1999_2015.csv   # Development + validation; tracked (v2.4)
 │   ├── test_data_alignment.py
 │   ├── test_features.py
 │   ├── test_no_lookahead.py

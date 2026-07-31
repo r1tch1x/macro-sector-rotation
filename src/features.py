@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 from .config import Config, SpreadSpec
@@ -28,6 +29,16 @@ logger = logging.getLogger(__name__)
 
 # Basis points per percentage point. FRED yields and spreads are in percent.
 BP_PER_PCT = 100.0
+
+# §5 Feature 5. L = 3 is locked for the Forecast Model (§7.4) and is the only
+# lookback any headline result may use. The other three exist solely to populate
+# the §12 specification-uncertainty grid and must never be selected on.
+MOMENTUM_LOCKED_LOOKBACK = 3
+MOMENTUM_LOOKBACKS = (1, 3, 6, 12)
+
+# Any column matching this belongs to the Forecast Model. The Sensitivity Model
+# is contemporaneous and must never see one (§6.1).
+MOMENTUM_PREFIX = "mom"
 
 
 @dataclass
@@ -218,6 +229,57 @@ def build_features(levels: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     return features
 
 
+def momentum_column(ticker: str, lookback: int) -> str:
+    """Column name for a sector's `lookback`-month relative momentum."""
+    return f"{MOMENTUM_PREFIX}{lookback}m_{ticker}"
+
+
+def is_momentum_column(name: str) -> bool:
+    """Whether a column is a momentum feature, and so Forecast-Model-only."""
+    return name.lower().startswith(MOMENTUM_PREFIX)
+
+
+def build_momentum(
+    returns: pd.DataFrame,
+    cfg: Config,
+    lookbacks: tuple[int, ...] = MOMENTUM_LOOKBACKS,
+) -> pd.DataFrame:
+    """§5 Feature 5 — relative momentum, defined as a **difference**.
+
+        Mom_{i,t} = prod_{k=0}^{L-1}(1 + r_{i,t-k})
+                    - prod_{k=0}^{L-1}(1 + r_SPY,t-k)
+
+    v1 offered a ratio form as well; §5 deletes it, so only the difference is
+    computed here. Both legs are compounded over the same L months and then
+    subtracted — subtracting the monthly returns first and compounding the
+    difference is a *different* quantity and is not what §5 specifies.
+
+    The window is **inclusive of t and reaches only backwards**: momentum at
+    month `t` is a function of returns through `t` and nothing later, which is
+    what makes it legitimate as a month-`t` conditioning variable for a month
+    `t+1` forecast (§6.2). Enforced by `tests/test_no_lookahead.py`.
+
+    Returned with `NaN` for the first L months of each series — `min_periods`
+    is the full window, so a partial product is never emitted.
+    """
+    if any(lookback < 1 for lookback in lookbacks):
+        raise ValueError(f"Momentum lookbacks must be >= 1, got {lookbacks}.")
+
+    # Compounding in log space: prod(1 + r) = exp(sum(log1p(r))). `expm1` of the
+    # rolling sum gives prod - 1 for each leg, and the two -1s cancel in the
+    # difference, so this is exactly the §5 expression with less rounding error.
+    growth = np.log1p(returns[[f"r_{t}" for t in cfg.all_tickers]])
+    growth.columns = cfg.all_tickers
+
+    momentum = pd.DataFrame(index=returns.index)
+    for lookback in lookbacks:
+        compounded = np.expm1(growth.rolling(lookback, min_periods=lookback).sum())
+        benchmark = compounded[cfg.benchmark]
+        for ticker in cfg.sectors:
+            momentum[momentum_column(ticker, lookback)] = compounded[ticker] - benchmark
+    return momentum
+
+
 def build_returns(prices: pd.DataFrame, cfg: Config) -> pd.DataFrame:
     """Monthly total returns and relative (excess-vs-benchmark) returns.
 
@@ -239,6 +301,11 @@ def build_panel(prices: pd.DataFrame, macro: pd.DataFrame, cfg: Config, sources:
 
     Built over the entire available history regardless of which period will be
     estimated on, so the §4.4 validation gates are meaningful (v2.1).
+
+    The panel carries momentum columns (§5 Feature 5) alongside the four
+    contemporaneous features. They are named `mom{L}m_{ticker}` and are consumed
+    only by the Forecast Model; `cfg.sensitivity_features` never lists one, and
+    `sensitivity_model.fit_sensitivity` refuses one outright (§6.1).
     """
     anchors = spy_anchor_dates(prices, cfg.benchmark)
     aligned_prices = align_prices_to_anchors(prices, anchors)
@@ -246,12 +313,14 @@ def build_panel(prices: pd.DataFrame, macro: pd.DataFrame, cfg: Config, sources:
         macro, anchors, cfg.macro_lookback_days, required=required_series(cfg)
     )
 
+    returns = build_returns(aligned_prices, cfg)
     monthly = pd.concat(
         [
             anchors.to_frame(),
-            build_returns(aligned_prices, cfg),
+            returns,
             levels.add_prefix("lvl_"),
             build_features(levels, cfg),
+            build_momentum(returns, cfg),
         ],
         axis=1,
     )

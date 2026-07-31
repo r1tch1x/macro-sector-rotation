@@ -21,9 +21,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.config import load_config
-from src.data_loader import load_snapshot
-from src.data_validation import validate
-from src.features import build_panel
+from src.pipeline import build_validated_panel, manifest_status
 from src.sensitivity_model import (
     benchmark_consistency,
     credit_robustness,
@@ -38,18 +36,19 @@ def main() -> int:
     cfg.outputs_dir.mkdir(parents=True, exist_ok=True)
     cfg.processed_dir.mkdir(parents=True, exist_ok=True)
 
-    prices, prices_path = load_snapshot("prices", cfg)
-    macro, macro_path = load_snapshot("macro", cfg)
-    sources = {"prices": prices_path.name, "macro": macro_path.name}
-    print(f"Snapshots: {sources['prices']}, {sources['macro']}")
+    built = build_validated_panel(cfg)
+    panel, report, sources = built.panel, built.report, built.sources
+    print(f"Snapshots: {sources['prices']}, {sources['macro']} (SHA256 verified)")
 
-    panel = build_panel(prices, macro, cfg, sources)
     print(
         f"Panel: {len(panel.monthly)} months "
         f"{panel.monthly.index.min().date()} to {panel.monthly.index.max().date()}"
     )
 
-    report = validate(panel, cfg)
+    integrity = manifest_status(cfg)
+    print("\n--- Snapshot manifest (§4.1) ---")
+    print(integrity[["filename", "kind", "present", "matches"]].to_string(index=False))
+
     print("\n--- Validation (§4.4) ---")
     print(report.to_frame().to_string(index=False))
     if len(panel.exclusions):

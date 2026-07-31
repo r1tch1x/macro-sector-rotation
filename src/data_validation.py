@@ -58,6 +58,8 @@ def validate(panel: Panel, cfg: Config, raise_on_fail: bool = True) -> Validatio
     _check_no_price_gaps(monthly, report)
     _check_macro_finite(monthly, cfg, report)
     _check_oil_positive(monthly, report)
+    _check_month_index(monthly, report)
+    _check_anchor_integrity(monthly, report)
 
     feature_cols = cfg.sensitivity_features
     usable = monthly[feature_cols].notna().all(axis=1)
@@ -147,6 +149,80 @@ def _check_macro_finite(monthly: pd.DataFrame, cfg: Config, report: ValidationRe
         f"{len(present)} required series checked; {incomplete} month(s) INCOMPLETE "
         f"per §4.3 (excluded, not a failure)"
         + (f"; non-finite: {non_finite[:5]}" if non_finite else ""),
+    )
+
+
+def _check_month_index(monthly: pd.DataFrame, report: ValidationReport) -> None:
+    """The panel index must be unique, sorted, month-end timestamps.
+
+    Everything downstream slices this index by period (§15) and joins on it. A
+    duplicate or out-of-order label would silently reorder or double-count
+    observations inside a fit window, which is the kind of defect that produces
+    a plausible-looking wrong answer rather than an error.
+    """
+    index = monthly.index
+    duplicates = index[index.duplicated()]
+    unsorted = not index.is_monotonic_increasing
+    off_month_end = index[index != (index + pd.offsets.MonthEnd(0))]
+
+    problems = []
+    if len(duplicates):
+        problems.append(f"{len(duplicates)} duplicate label(s), e.g. {duplicates[0].date()}")
+    if unsorted:
+        problems.append("index is not monotonically increasing")
+    if len(off_month_end):
+        problems.append(
+            f"{len(off_month_end)} label(s) not month-end, e.g. {off_month_end[0].date()}"
+        )
+        for month in off_month_end:
+            report.flags.append(
+                {"month": month, "series": "index", "kind": "not_month_end",
+                 "detail": "panel labels must be month-end timestamps"}
+            )
+
+    report._record(
+        "month_index_wellformed",
+        not problems,
+        "unique, sorted, month-end labels" if not problems else "; ".join(problems),
+    )
+
+
+def _check_anchor_integrity(monthly: pd.DataFrame, report: ValidationReport) -> None:
+    """Every anchor must fall inside its own month and move strictly forward (§4.3).
+
+    An anchor that leaked into month M+1 would sample macro levels and an ETF
+    price from *after* the month being labelled — look-ahead introduced at the
+    alignment step, upstream of every model, where no estimation-side test would
+    catch it. `tests/test_data_alignment.py` asserts this on the fixture; this
+    gate asserts it on whatever panel is actually built.
+    """
+    if "anchor_date" not in monthly.columns:
+        report._record("anchor_dates_valid", False, "panel has no anchor_date column")
+        return
+
+    anchors = pd.DatetimeIndex(monthly["anchor_date"])
+    same_month = anchors.to_period("M") == monthly.index.to_period("M")
+    not_after = anchors <= monthly.index
+
+    offenders = []
+    for position in np.flatnonzero(~(same_month & not_after)):
+        month = monthly.index[position]
+        offenders.append(f"{month.date()} -> {anchors[position].date()}")
+        report.flags.append(
+            {"month": month, "series": "anchor_date", "kind": "anchor_out_of_month",
+             "detail": f"anchor {anchors[position].date()} is not inside {month.date()}'s month"}
+        )
+
+    ordered = bool(pd.Series(anchors).is_monotonic_increasing)
+    if not ordered:
+        offenders.append("anchors are not strictly increasing")
+
+    report._record(
+        "anchor_dates_valid",
+        not offenders,
+        f"{len(monthly)} anchors inside their own month and ordered"
+        if not offenders
+        else f"offenders: {offenders[:5]}",
     )
 
 

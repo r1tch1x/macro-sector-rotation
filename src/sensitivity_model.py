@@ -28,6 +28,7 @@ import pandas as pd
 import statsmodels.api as sm
 
 from .config import Config
+from .features import is_momentum_column
 from .metrics import bootstrap_ci, ols_coefficients
 
 NEWEY_WEST_LAGS = 6
@@ -122,6 +123,19 @@ def fit_sensitivity(
     period_name = period_name or cfg.phase0_descriptive_period
     start, end = cfg.period_bounds(period_name)
     features = list(cfg.sensitivity_features)
+
+    # The panel carries momentum columns for the Forecast Model (§5 Feature 5).
+    # Refuse them here rather than trusting config: momentum is a forecasting
+    # variable and has no place in a same-month measurement (§6.1), and a
+    # scenario answered with a momentum term would not be answering "what if
+    # rates move now".
+    contaminated = [f for f in features if is_momentum_column(f)]
+    if contaminated:
+        raise ValueError(
+            f"The Sensitivity Model was handed momentum feature(s) {contaminated}. "
+            "It is contemporaneous by construction and takes no lagged or momentum "
+            "term (DESIGN.md §6.1); those belong to forecast_model.py."
+        )
 
     columns = features + [f"rrel_{s}" for s in cfg.sectors] + [f"r_{cfg.benchmark}"]
     window = monthly.loc[start:end, columns].dropna()

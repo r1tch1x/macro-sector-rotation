@@ -51,12 +51,10 @@ def live_panel(cfg):
     Used by tests that need months outside the development period. Skips rather
     than fails when no snapshot exists, so a fresh clone still runs the gate.
     """
-    from src.data_loader import find_snapshots, load_snapshot
-    from src.features import build_panel
+    from src.data_loader import find_snapshots
+    from src.pipeline import build_validated_panel
 
     if not find_snapshots("prices", cfg) or not find_snapshots("macro", cfg):
         pytest.skip("No local snapshot; run `python scripts/fetch_data.py`.")
 
-    prices, prices_path = load_snapshot("prices", cfg)
-    macro, macro_path = load_snapshot("macro", cfg)
-    return build_panel(prices, macro, cfg, {"prices": prices_path.name, "macro": macro_path.name})
+    return build_validated_panel(cfg).panel
