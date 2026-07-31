@@ -99,3 +99,80 @@ def test_rejects_degenerate_input():
         stationary_bootstrap_indices(n=1, n_boot=10, block_len=6, rng=np.random.default_rng(0))
     with pytest.raises(ValueError):
         stationary_bootstrap_indices(n=10, n_boot=10, block_len=0, rng=np.random.default_rng(0))
+
+
+# --------------------------------------------------------------------------
+# Vector-valued statistics (added Phase 2)
+# --------------------------------------------------------------------------
+
+
+def test_multi_target_solve_matches_solving_each_target_separately():
+    """The whole point of `ols_coefficients_multi` is that it is not an approximation.
+
+    It exists to collapse nine per-sector bootstraps into one joint bootstrap
+    per rolling window. That is only legitimate if the coefficients it returns
+    are bit-comparable to the one-at-a-time solve.
+    """
+    from src.metrics import ols_coefficients_multi
+
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=(80, 4))
+    y = np.column_stack([x @ rng.normal(size=4) + rng.normal(0, 0.3, 80) for _ in range(3)])
+
+    stacked = ols_coefficients_multi(3)(np.column_stack([y, x])).reshape(3, -1)
+    for target in range(3):
+        separate = ols_coefficients(np.column_stack([y[:, target], x]))
+        np.testing.assert_allclose(stacked[target], separate, rtol=1e-10)
+
+
+def test_multi_target_output_is_target_major():
+    """`reshape(n_targets, -1)` must recover each target's [intercept, *slopes]."""
+    from src.metrics import ols_coefficients_multi
+
+    x = np.arange(20.0).reshape(20, 1)
+    y = np.column_stack([3.0 + 2.0 * x[:, 0], -1.0 + 0.5 * x[:, 0]])
+
+    coefficients = ols_coefficients_multi(2)(np.column_stack([y, x])).reshape(2, 2)
+    np.testing.assert_allclose(coefficients[0], [3.0, 2.0], atol=1e-9)
+    np.testing.assert_allclose(coefficients[1], [-1.0, 0.5], atol=1e-9)
+
+
+def test_multi_target_rejects_a_nonpositive_target_count():
+    from src.metrics import ols_coefficients_multi
+
+    with pytest.raises(ValueError, match="n_targets"):
+        ols_coefficients_multi(0)
+
+
+def test_correlation_flat_reshapes_back_into_the_correlation_matrix():
+    from src.metrics import correlation_flat
+
+    rng = np.random.default_rng(5)
+    data = rng.normal(size=(60, 4))
+
+    flat = correlation_flat(data)
+    np.testing.assert_allclose(flat.reshape(4, 4), np.corrcoef(data, rowvar=False))
+
+
+def test_mean_median_share_positive_stacks_the_three_statistics_in_order():
+    from src.metrics import mean_median_share_positive
+
+    data = np.array([[-1.0, 2.0], [1.0, 4.0], [3.0, -6.0]])
+    means, medians, shares = mean_median_share_positive(data).reshape(3, 2)
+
+    np.testing.assert_allclose(means, [1.0, 0.0])
+    np.testing.assert_allclose(medians, [1.0, 2.0])
+    np.testing.assert_allclose(shares, [2 / 3, 2 / 3])
+
+
+def test_a_vector_statistic_gets_an_elementwise_interval():
+    """`bootstrap_ci` must not collapse a vector statistic to a scalar interval."""
+    from src.metrics import correlation_flat
+
+    rng = np.random.default_rng(9)
+    data = rng.normal(size=(120, 3))
+
+    result = bootstrap_ci(data, correlation_flat, n_boot=300, block_len=6)
+    assert np.shape(result.point) == (9,)
+    assert np.shape(result.lower) == (9,)
+    assert np.all(np.asarray(result.lower) <= np.asarray(result.upper))

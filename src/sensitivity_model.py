@@ -84,6 +84,24 @@ SOFT_CHECKS = [
 ]
 
 
+def reject_momentum_features(features: list[str]) -> None:
+    """Refuse any momentum column handed to a contemporaneous estimator (§6.1).
+
+    The panel carries momentum for the Forecast Model (§5 Feature 5), so the
+    separation cannot rest on absence. Every same-month estimator in this project
+    — the whole-period fit, the Phase 2 rolling fit, anything added later —
+    routes through here rather than trusting `config.yaml`, because a scenario
+    answered with a momentum term is not answering "what if rates move now".
+    """
+    contaminated = [f for f in features if is_momentum_column(f)]
+    if contaminated:
+        raise ValueError(
+            f"The Sensitivity Model was handed momentum feature(s) {contaminated}. "
+            "It is contemporaneous by construction and takes no lagged or momentum "
+            "term (DESIGN.md §6.1); those belong to forecast_model.py."
+        )
+
+
 @dataclass
 class SensitivityResults:
     """Per-sector contemporaneous sensitivities and their fit diagnostics."""
@@ -124,18 +142,7 @@ def fit_sensitivity(
     start, end = cfg.period_bounds(period_name)
     features = list(cfg.sensitivity_features)
 
-    # The panel carries momentum columns for the Forecast Model (§5 Feature 5).
-    # Refuse them here rather than trusting config: momentum is a forecasting
-    # variable and has no place in a same-month measurement (§6.1), and a
-    # scenario answered with a momentum term would not be answering "what if
-    # rates move now".
-    contaminated = [f for f in features if is_momentum_column(f)]
-    if contaminated:
-        raise ValueError(
-            f"The Sensitivity Model was handed momentum feature(s) {contaminated}. "
-            "It is contemporaneous by construction and takes no lagged or momentum "
-            "term (DESIGN.md §6.1); those belong to forecast_model.py."
-        )
+    reject_momentum_features(features)
 
     columns = features + [f"rrel_{s}" for s in cfg.sectors] + [f"r_{cfg.benchmark}"]
     window = monthly.loc[start:end, columns].dropna()

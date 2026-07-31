@@ -120,3 +120,54 @@ def ols_coefficients(matrix: np.ndarray) -> np.ndarray:
     x = np.column_stack([np.ones(len(matrix)), matrix[:, 1:]])
     coefficients, *_ = np.linalg.lstsq(x, y, rcond=None)
     return coefficients
+
+
+def ols_coefficients_multi(n_targets: int):
+    """`stat_fn` for `[Y | X]` where the first `n_targets` columns are targets.
+
+    All targets share one design matrix, so a single `lstsq` with `n_targets`
+    right-hand sides replaces `n_targets` separate solves. That matters for the
+    §21 Phase 2 rolling fits: nine sectors over ~145 windows is 1,300 bootstraps
+    the naive way and 145 this way, for identical numbers — `lstsq` on a matrix
+    of right-hand sides is the same computation column by column.
+
+    Returns coefficients flattened target-major: target 0's intercept and slopes
+    first, then target 1's, and so on. `reshape(n_targets, -1)` recovers them.
+    """
+    if n_targets < 1:
+        raise ValueError(f"n_targets must be >= 1, got {n_targets}.")
+
+    def stat_fn(matrix: np.ndarray) -> np.ndarray:
+        y = matrix[:, :n_targets]
+        x = np.column_stack([np.ones(len(matrix)), matrix[:, n_targets:]])
+        coefficients, *_ = np.linalg.lstsq(x, y, rcond=None)
+        return coefficients.T.ravel()
+
+    return stat_fn
+
+
+def correlation_flat(matrix: np.ndarray) -> np.ndarray:
+    """Flattened Pearson correlation matrix of `matrix`'s columns.
+
+    One `stat_fn` covering every pair at once, so a whole correlation panel and
+    its intervals come from a single bootstrap pass over jointly resampled rows
+    — which is also the only way the intervals are mutually consistent.
+    `reshape(k, k)` recovers the square matrix.
+    """
+    return np.corrcoef(matrix, rowvar=False).ravel()
+
+
+def mean_median_share_positive(matrix: np.ndarray) -> np.ndarray:
+    """Column-wise mean, median, and share-positive, concatenated in that order.
+
+    The three statistics §13.1 asks for, computed together so one bootstrap
+    covers all of them for every sector. For `k` columns the result is length
+    `3k`; `reshape(3, k)` recovers the rows.
+    """
+    return np.concatenate(
+        [
+            np.mean(matrix, axis=0),
+            np.median(matrix, axis=0),
+            np.mean(matrix > 0, axis=0),
+        ]
+    )

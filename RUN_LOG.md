@@ -74,6 +74,43 @@ earlier diagnostic peek rather than extending it.
 
 ---
 
+## 2026-07-31 — Phase 2, stress-scenario factor moves (macro levels only)
+
+**Commit at time of run:** `068d25e` (working tree dirty; Phase 2 source not yet committed)
+**Data snapshots:** `prices_20260730.parquet`, `macro_20260730.parquet`
+**Touched the test window:** yes, narrowly — macro only, disclosed below.
+
+Phase 2 estimates nothing on 2016–2025. The Scenario Lab fit, the correlation panel, the rolling
+60-month coefficients, and the event study all run on 1999–2015, and the event study additionally
+requires each event's `t+1` outcome month to fall inside that window.
+
+The one read that reaches past 2015 is §13.2's **factor moves** for the four post-2015 stress
+episodes. Computed via `scenario_factor_moves()`; output in `outputs/stress_scenario_moves.csv`:
+
+| Episode | Window | Δ2Y | ΔSlope | ΔCredit | Oil |
+|---|---|---|---|---|---|
+| Q4 2018 Selloff | 2018-10 → 2018-12 | −33bp | −3bp | +25bp | −38.3% |
+| COVID Crash | 2020-03 | −63bp | +20bp | +109bp | −54.3% |
+| 2022 Hiking Cycle | 2022-01 → 2022-10 | +378bp | −120bp | +54bp | +14.9% |
+| 2023 Banking Stress | 2023-03 | −75bp | +31bp | +15bp | −1.6% |
+
+What was **not** done: no sector return from 2016–2025 was read, computed, or written. The realized
+side of these four episodes is withheld — `realized_status = "pending_phase5"` in
+`outputs/stress_scenario_rotation.csv` — along with every rank-agreement statistic that depends on
+it. No forecast model, ranking, portfolio, backtest, or performance metric exists yet.
+
+Assessment of contamination risk: **very low.** These are macro observations, the input side of a
+scenario. They contain no information about which sector outperformed, which is what every
+downstream claim in this project is about. The reason to disclose anyway is that they are read from
+the protected window at all, and a rule that permits undisclosed exceptions is not a rule.
+
+**Pre-registered expectation for Phase 5.** The 2022 hiking-cycle prediction ranks XLK highest,
+because XLK's Δ2Y coefficient is positive on 1999–2015 (t = +2.72) — §17.3's wrong-sign era. Rank
+agreement for that episode is expected to be poor. Recorded before the check runs so it cannot be
+claimed afterwards.
+
+---
+
 ## Scope limit on both 2026-07-30 entries
 
 The knowledge gained from these two looks is scoped to **gate design and data-source selection

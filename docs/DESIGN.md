@@ -186,6 +186,30 @@ promise and what the code actually enforced, and they record which §16 items ca
 
 ---
 
+## 2.6 Changes in v2.6, and why
+
+Amendments made during **Phase 2 (historical analysis)**. One is a factual correction to a number
+this document quoted; the rest record decisions Phase 2 had to make where §13 and §15 pulled in
+different directions. No estimation choice, locked parameter, gate threshold, or feature moved.
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §4.2, §17.2 | **§4.2's correlation table is corrected.** The measured monthly-change correlation of the Baa − Aaa spread with Δ10Y on this project's own panel is **−0.20** full-sample and **−0.23** over 1999–2015, not the **+0.015** previously quoted; `BAA10Y` measures **−0.46** and **−0.52**, not −0.245. The characterization "essentially orthogonal to the rate features" is withdrawn. | The +0.015 figure could not be reproduced from the pinned snapshot on any window. It is reproducible in spirit only at *daily* frequency (−0.04 over 1999–2026), and the features are monthly changes on month-end anchors, so the monthly number is the one that governs. **The decision is unchanged and the comparison is unchanged in direction:** `BAA10Y` remains roughly twice as Treasury-contaminated, which is what v2's change #4 rejected it for. What changes is the strength of the claim — the credit feature carries real negative correlation with rate changes (flight to quality), so the §18.3 attribution charts separate credit from rates less cleanly than v2.3 asserted. This is now a stated limitation rather than a settled question. |
+| 2 | §13.1 | **`MIN_HISTORY_MONTHS = 60`** fixed as the history an expanding percentile needs before it labels anything, and the resulting **event scarcity in the rate categories is reported rather than mitigated** (5 up-months, 4 down-months over 1999–2015, against ~14 for the other six categories). | An expanding percentile needs a minimum history and the number had to come from somewhere; §7.3's locked 60-month estimation window is the project's standing answer to "how much history is a regime", so reusing it means the value was not chosen by looking at how many events each candidate produced (§2.4). The scarcity is a real consequence, not a defect: the most extreme Δ2Y months in this sample arrive in 2001 and 2008, and the post-2009 zero-rate era never reaches the bar those set. A full-sample percentile would have "fixed" it by using the future, which is exactly what §13.1 forbids. |
+| 3 | §13.2, §15 | **The stress-scenario comparison is split across phases.** Factor moves and predicted rotation are produced in **Phase 2 for all five** episodes. **Realized** sector rotation is produced in Phase 2 only for the taper tantrum; the four post-2015 episodes carry `realized_status = "pending_phase5"` until the §15 test-window run. | §13.2 wants predicted-vs-realized for all five and calls it an out-of-sample check; §15 reserves 2016–2025 for one evaluation in Phase 5 and assigns the full-sample descriptive work to Phase 6. Realized sector returns inside the locked window are exactly the outcome data §15 protects, and a look cannot be un-taken, so the conservative reading wins. The comparison machinery is complete and runs end to end on the one episode that predates the window; Phase 5 flips one flag. **Factor moves are computed for all five**, including the post-2015 ones — a yield-curve move carries no information about which sector outperformed, and the Scenario Lab needs usable presets. That read is disclosed in `RUN_LOG.md`. |
+| 4 | §13.2 | Scenario output carries **`episode_in_fit_window`**. | Four episodes are outside the coefficients' 1999–2015 fit window and one is not. §13.2 calls the exercise an out-of-sample check, which is true of the four and false of the taper tantrum — the only one currently computable. A table that did not mark the difference would report an in-sample fit as forecasting evidence. |
+| 5 | §17.1 | Rolling coefficients are produced on **1999–2015**, so **no Phase 2 window spans either GICS break** — both postdate the window. The break dates ship as `outputs/gics_breaks.csv` and a per-window `spans_gics_break` flag, exercised against synthetic windows that do straddle them. | §21 asks Phase 2 for rolling coefficients with break annotations, but §15 puts 2016–2025 out of reach until Phase 5 and the full-sample refit at Phase 6. Restricting the estimate is the only option that respects both. A flag that is `False` everywhere in production is indistinguishable from a flag that is broken, hence the synthetic coverage: the annotation Phase 6 inherits is tested, not assumed. |
+| 6 | §17.3, §17.5 | §17.3's regime dependence is **quantified**: only **4 of 36** sector × feature coefficient paths hold one sign across all 144 rolling windows (XLE/oil positive; XLU/ΔSlope, XLP/Δ2Y, XLV/Δ2Y negative). New §17.5 records the Phase 2 limitations, including that the event study runs **72 uncorrected cells**. | §17.3 argued regime dependence from a single sector's coefficient in two eras. The rolling estimates make it a general property of this feature set rather than an XLK anecdote — and the four survivors are, with one exception, exactly the relationships §6.1 chose to gate on, which is independent support for that choice. The multiplicity point belongs in writing before the numbers are quoted anywhere. |
+| 7 | §19 | New modules `src/historical_analysis.py` and `src/stress_scenarios.py`, new script `scripts/run_phase2.py`, new tests, and eleven new `outputs/` artifacts. `src/event_study.py` is now built. | §19's tree listed `event_study.py` but had no home for correlations, rolling sensitivities, or the §13.2 presets. Recorded so the tree matches the repository. |
+
+> **What this does not change.** §6.2's forecast specification, the §7.4 selection grid, every
+> locked parameter, both hard-gate thresholds, and the credit feature itself are untouched. The
+> Scenario Lab's coefficients are the *same regression* the Phase 0 hard gate passed — §15 puts
+> both on 1999–2015 — and `tests/test_expected_signs.py` asserts that identity so the two cannot
+> drift apart.
+
+---
+
 ## 3. Universe
 
 ### Primary universe — 9 SPDR sector ETFs
@@ -263,16 +287,28 @@ error. A 1999–2025 study cannot use it.
 *Why not `BAA10Y`:* it is defined as a Baa yield *minus the 10-year Treasury yield*, which is
 already inside the rate features, so Treasury moves would be misattributed to "credit" in the
 attribution chart — the interpretability centerpiece. This is measurable rather than theoretical.
-Monthly-change correlation with Δ10Y:
 
-| Candidate | Corr. with Δ10Y | History from |
-|---|---|---|
-| `BAMLH0A0HYM2` (specified, unavailable) | +0.20 | 2023-07 |
-| **`DBAA − DAAA` (used)** | **+0.015** | 1986 |
-| `BAA10Y` (rejected) | **−0.245** | 1986 |
+**Measured correlations** *(corrected in v2.6)*. Δ10Y is the derived diagnostic
+`Δ2Y + ΔSlope`; the figures below are computed by `historical_analysis.correlation_analysis` on
+this project's own month-end-anchored panel and are reproduced in `outputs/correlations.csv`:
 
-Baa − Aaa is essentially orthogonal to the rate features, which is the property the feature set
-requires. `BAA10Y`'s −0.245 confirms the original objection empirically.
+| Candidate | Δ10Y corr., 1999–2015 | Δ10Y corr., full panel | History from |
+|---|---|---|---|
+| `BAMLH0A0HYM2` (specified, unavailable) | — | +0.20 (36-month overlap) | 2023-07 |
+| **`DBAA − DAAA` (used)** | **−0.230** | **−0.204** | 1986 |
+| `BAA10Y` (rejected) | **−0.524** | **−0.458** | 1986 |
+
+> **v2.3 quoted +0.015 for Baa − Aaa and −0.245 for `BAA10Y`, and both are wrong for this
+> study.** Neither reproduces from the pinned snapshot on any window. The closest match is at
+> *daily* frequency (−0.041 for Baa − Aaa over 1999–2026), and the features are **monthly** changes
+> sampled on month-end anchors, so the monthly figures above are the ones that govern.
+
+The decision is unchanged: `BAA10Y` is roughly **twice** as Treasury-contaminated, which is what
+v2's change #4 rejected it for, and that comparison holds on every window measured. What does not
+survive is the stronger claim. Baa − Aaa is **not** orthogonal to the rate features — it carries a
+real negative correlation with rate changes, which is economically expected (rates fall as credit
+widens in a flight to quality) and means the §18.3 attribution charts separate "credit" from
+"rates" less cleanly than v2.3 asserted. See §17.2.
 
 *Robustness (§4.2 check, run in Phase 0).* Refit the credit coefficients under each alternative
 spread and report whether they point the same way. Measured results:
@@ -781,6 +817,28 @@ For each event category, report mean and median next-month relative return by se
 
 > **Percentile definition must use an expanding window.** Defining "largest decile" over the full sample uses future information to label past months. Either use expanding-window percentiles, or clearly label the analysis as descriptive-only and exclude it from any predictive claim. State which choice was made.
 
+**The choice made** *(v2.6)*: **expanding-window percentiles.** The full-sample alternative is not
+offered at all, so there is nothing to mislabel. A month is in the largest decile of Δ2Y increases
+if its Δ2Y ranks in the top 10% of Δ2Y values observed *up to and including that month*.
+
+Three consequences, all reported rather than smoothed over:
+
+- **Labelling needs history.** `MIN_HISTORY_MONTHS = 60`, reusing §7.3's locked estimation window
+  so the value is not chosen by counting how many events each candidate produces (§2.4). Over
+  1999–2015 that means labelling starts in 2004.
+- **The rate categories come out sparse.** 5 up-months and 4 down-months, against roughly 14 for
+  the other six categories. The most extreme Δ2Y months in this sample land in 2001 and 2008, and
+  the post-2009 zero-rate era never reaches the bar they set. That is what an honest expanding
+  percentile does to a series with a regime break in its volatility; the fix would be a full-sample
+  threshold, which is the thing this section forbids. Any statistic on 4 observations is reported
+  with its count attached and claimed for nothing.
+- **An event at month `t` is scored on `t+1`, and `t+1` must lie inside the period.** Without that
+  condition the last pre-test month is scored on a return from the locked test window (§15).
+
+Every reported statistic — mean, median, and share positive — carries a stationary-bootstrap
+interval (§11.2), from one bootstrap per category resampling event months jointly across sectors.
+The block structure is approximate on a scattered subset; see §17.5.
+
 ### 13.2 Named historical stress scenarios
 
 Preload the actual factor moves from these episodes as one-click Scenario Lab presets:
@@ -794,6 +852,39 @@ Preload the actual factor moves from these episodes as one-click Scenario Lab pr
 | 2023 Banking Stress | Mar 2023 | Rate collapse, credit widening, sector-specific |
 
 For each, display **predicted sector rotation vs. what actually happened.** This is a genuine out-of-sample check on the Sensitivity Model, and it makes the tool immediately legible to anyone from a markets background.
+
+**Split across phases** *(v2.6)*. Four of these five episodes sit inside the locked test window,
+which §15 reserves for a single evaluation in Phase 5. Realized sector returns there are precisely
+the outcome data that rule protects, so the exercise divides:
+
+| Component | Phase 2 | Phase 5 |
+|---|---|---|
+| Factor moves (the Scenario Lab preset itself) | **all five** | — |
+| Predicted rotation from the 1999–2015 coefficients | **all five** | — |
+| Realized rotation and rank agreement | **taper tantrum only** | the other four |
+
+The four withheld episodes carry `realized_status = "pending_phase5"` with empty realized columns,
+so a deferred check is visible in the artifact rather than absent from it. The comparison machinery
+is complete and exercised end to end on the taper tantrum; Phase 5 passes one flag.
+
+*Factor moves are computed for all five, including post-2015.* A yield-curve or oil move carries no
+information about which sector outperformed — it is the input side of the scenario, and the
+Scenario Lab needs usable presets from Phase 2. That read of test-window macro is disclosed in
+`RUN_LOG.md`.
+
+**Accumulation rule.** Basis-point features sum across an episode's months; the oil return
+compounds. Over the ten-month 2022 window the two differ materially and both look plausible in a
+table.
+
+**In-sample versus out-of-sample.** The taper tantrum falls *inside* the coefficients' fit window,
+so it is the one episode here that is not an out-of-sample check. Output carries
+`episode_in_fit_window` so the distinction cannot be lost in a table.
+
+**A pre-registered expectation for Phase 5.** The 2022 hiking-cycle prediction ranks XLK *highest*,
+because XLK's Δ2Y coefficient is positive on 1999–2015 (t = +2.72) — the wrong-sign era §17.3
+documents. Phase 5 should be expected to find this episode's rank agreement poor, and finding it so
+is evidence for §17.3's regime dependence rather than against the pipeline. Recorded here, before
+the check is run, so it cannot be claimed afterwards.
 
 ---
 
@@ -835,6 +926,16 @@ strategy return, but it still respects the table above:
 Fitting through 2015 uses every month §15 permits before the locked test window, so the discipline
 holds exactly, and it gives the application usable coefficients from Phase 2 rather than leaving it
 with nothing to serve until the end of the build.
+
+**What else Phase 2 may and may not read** *(v2.6)*. Everything Phase 2 *estimates* runs on
+1999–2015: the Scenario Lab fit, the correlation panel, the rolling coefficients, and the event
+study, whose events are additionally required to have their `t+1` outcome month inside the window.
+Two deliberate exceptions, both recorded:
+
+| Reads 2016–2025? | What | Disposition |
+|---|---|---|
+| **Yes** | §13.2 stress-scenario **factor moves** — macro levels only | Computed in Phase 2. Carries no sector-performance information and the Scenario Lab needs the presets. Disclosed in `RUN_LOG.md`. |
+| **No** | §13.2 **realized sector rotation** for the four post-2015 episodes | Withheld to Phase 5 as `realized_status = "pending_phase5"`. This is outcome data and §15 governs it. |
 
 Rules:
 - The locked test period is touched exactly once. If the pipeline changes after that run, the run is invalid and must be documented as a second look.
@@ -940,6 +1041,14 @@ These belong in the Methodology page, the README, and the one-page summary.
 
 Rolling 60-month windows absorb these only slowly — a 2016 break contaminates training windows through 2021. **Required:** annotate both dates as vertical lines on every rolling-coefficient chart, and discuss in limitations.
 
+**Where the annotation lives** *(v2.6)*. Both dates postdate everything Phase 2 may estimate on
+(§15), so **no Phase 2 rolling window spans either break** — every `spans_gics_break` flag in
+`outputs/rolling_sensitivity.csv` is `False`, because of the calendar rather than because the flag
+is inert. The dates ship as `outputs/gics_breaks.csv` and the flag is per window and per ticker, so
+a window is marked only for the ETF whose constituents actually changed. The logic is exercised
+against synthetic windows that do straddle 2016-09 and 2018-09; without that, Phase 6 would inherit
+an annotation nothing had ever seen fire.
+
 ### 17.2 The credit feature measures less than intended *(v2.3)*
 
 The credit feature is the Baa − Aaa default spread — a **quality differential within investment
@@ -956,6 +1065,15 @@ series. State plainly:
 - Reassuringly, the direction of the credit conclusions is unchanged under `BAA10Y` (sign
   agreement 10/10 across the full sample), so the result is not an artifact of this one
   construction.
+- **It is not orthogonal to the rate features** *(v2.6)*. Monthly changes in Baa − Aaa correlate
+  **−0.230** with Δ10Y over 1999–2015 (95% CI [−0.373, −0.079]) — not the +0.015 v2.3 quoted, which
+  §4.2 now corrects. `BAA10Y` is about twice as contaminated at −0.524, so the choice between them
+  is unaffected, but the feature block is not the clean decomposition v2.3 described. Practically:
+  a §18.3 attribution chart splitting a month's move into "rates" and "credit" is splitting
+  correlated quantities, and the split depends on the regression's conditioning rather than being a
+  property of the world. Report the contributions; do not describe them as independent channels.
+  Baa − Aaa also correlates **−0.337** with the oil return over the same window, so "credit" and
+  "oil" are not independent either.
 
 ### 17.3 Sensitivities are regime-dependent *(v2.3)*
 
@@ -969,6 +1087,30 @@ This is direct evidence that a single full-sample sensitivity estimate can carry
 for a given era, and it is the strongest argument for the rolling coefficient estimates of Phase 2
 and for the GICS-break annotations of §17.1.
 
+**Phase 2 generalizes this from one sector to the whole feature set** *(v2.6)*. Across 144 rolling
+60-month windows on 1999–2015, **only 4 of 36 sector × feature coefficient paths hold a single sign
+throughout**:
+
+| Path | Sign | Median (raw units) |
+|---|---|---|
+| XLE on oil return | positive | +0.283 per unit oil return |
+| XLU on ΔSlope | negative | −0.000742 per bp |
+| XLP on Δ2Y | negative | −0.000350 per bp |
+| XLV on Δ2Y | negative | −0.000287 per bp |
+
+The other 32 change sign at some point. Two things follow. First, **regime dependence is a property
+of this feature set, not an XLK anecdote** — any single-number sensitivity is an average over
+regimes that disagree, and the Scenario Lab must say so. Second, three of the four survivors are the
+relationships §6.1 chose to gate on (XLE on oil; XLU on the long end of the curve) or their nearest
+corroborator (XLP, the other classic bond proxy, named in v2.3's epistemic note). The gate design
+was fixed before these paths were computed, so their agreement is independent support for it.
+
+XLK's own path is stable *within* this window and positive throughout: +3.1% per 50bp on windows
+ending 2004–2005, +0.6% by 2015, with the interval excluding zero in 62 of 144 windows and negative
+in none of them. The textbook duration sign never appears before 2016. Whatever produces it is a
+post-2015 phenomenon, which is also when XLK's constituents change (§17.1) — two candidate
+explanations that this project cannot separate.
+
 ### 17.4 Other limitations to state
 
 - **Small sample.** ~115 test months is low power; see §11.1.
@@ -980,6 +1122,34 @@ and for the GICS-break annotations of §17.1.
 - **Borrow availability assumed.** Modeled at a flat rate; short availability is assumed and never constrained.
 
 ---
+
+### 17.5 Historical-analysis limitations *(v2.6)*
+
+Specific to what Phase 2 produced. All of these belong in the Methodology page next to the exhibits
+they qualify.
+
+- **The event study runs 72 uncorrected cells** — eight categories × nine sectors — with no
+  multiple-comparison adjustment. At a 5% level roughly 4 would be expected to exclude zero by
+  chance; 21 do. That is more than chance, but no individual cell should be quoted as a discovery,
+  and none is the basis of any claim in this project. The pattern worth reporting is the one that
+  repeats across categories, not the extremes of the list.
+- **Two categories have too few events to support any statistic.** The rate-move deciles contain 5
+  and 4 months (§13.1). Their intervals are computed and reported because the alternative is a bare
+  point estimate, but 4 observations bound nothing.
+- **Bootstrap blocks are approximate on a scattered subset.** §11.2's expected-length-6 blocks
+  assume consecutive rows are consecutive months. Event months are not contiguous, so the blocks
+  capture dependence only to the extent that extreme macro months cluster in time — which they do,
+  but partially. The intervals are honest and slightly optimistic.
+- **The taper tantrum check is in-sample.** It is the only §13.2 episode computable before Phase 5
+  and it lies inside the coefficients' fit window. Its agreement (Spearman ρ = +0.43, p = 0.24,
+  sign agreement 5/9) is not out-of-sample evidence and is not offered as any.
+- **Rolling coefficients stop in 2015.** Every window ends before both GICS breaks and before the
+  test period, so the chart Phase 2 produces cannot show what §17.1 warns about. Phase 6's
+  full-sample descriptive refit is where that becomes visible.
+- **The feature block is correlated.** See §17.2: Δ2Y with ΔSlope at −0.25, credit with oil at
+  −0.34, credit with Δ10Y at −0.23. The regression handles this correctly, but a
+  feature-contribution chart is apportioning shared variance by conditioning, not measuring
+  independent channels.
 
 ## 18. Application architecture
 
@@ -1043,6 +1213,7 @@ macro-sector-rotation/
 │   ├── fetch_data.py              # Only module permitted to hit the network
 │   ├── make_fixture.py            # Builds the dev-period test fixture
 │   ├── run_phase0.py
+│   ├── run_phase2.py              # Historical analysis + Scenario Lab fit (v2.6)
 │   └── run_research.py            # Precomputes everything in outputs/
 ├── src/
 │   ├── config.py                  # Config load; FRED key from env only
@@ -1052,7 +1223,9 @@ macro-sector-rotation/
 │   ├── features.py                # Incl. §5 Feature 5 momentum (v2.5)
 │   ├── sensitivity_model.py       # Contemporaneous
 │   ├── forecast_model.py          # Lagged
-│   ├── event_study.py
+│   ├── historical_analysis.py     # Correlations, rolling §6.1 fits (v2.6)
+│   ├── event_study.py             # §13.1, expanding-window percentiles (v2.6)
+│   ├── stress_scenarios.py        # §13.2 named episodes (v2.6)
 │   ├── ranking.py
 │   ├── portfolio.py
 │   ├── costs.py
@@ -1068,19 +1241,41 @@ macro-sector-rotation/
 │   ├── test_no_lookahead.py
 │   ├── test_sanity.py
 │   ├── test_expected_signs.py
+│   ├── test_historical_analysis.py # Correlations, rolling fits, GICS flags (v2.6)
+│   ├── test_event_study.py         # Expanding percentiles, event boundaries (v2.6)
+│   ├── test_stress_scenarios.py    # §13.2 presets and the §15 gate (v2.6)
 │   ├── test_portfolio_weights.py
 │   └── test_costs.py
 └── outputs/
     ├── predictions.csv
     ├── portfolio_returns.csv
     ├── coefficient_history.csv
-    ├── sensitivity_coefficients.csv
+    ├── sensitivity_coefficients.csv        # Phase 0: descriptive + gate fits
+    ├── scenario_lab_coefficients.csv       # Phase 2: what the app serves (v2.6)
+    ├── scenario_lab_fit_summary.csv        # (v2.6)
+    ├── correlations.csv                    # (v2.6)
+    ├── rolling_sensitivity.csv             # (v2.6)
+    ├── rolling_sensitivity_windows.csv     # (v2.6)
+    ├── gics_breaks.csv                     # §17.1 annotation dates (v2.6)
+    ├── event_studies.csv
+    ├── event_labels.csv                    # Which months, and why (v2.6)
+    ├── stress_scenario_moves.csv           # (v2.6)
+    ├── stress_scenario_rotation.csv        # (v2.6)
+    ├── stress_scenario_comparison.csv      # (v2.6)
     ├── risk_decomposition.csv
     ├── specification_distribution.csv
-    ├── event_studies.csv
     ├── performance_summary.csv
     └── figures/
 ```
+
+> **Two coefficient files, one regression** *(v2.6)*. `sensitivity_coefficients.csv` is Phase 0's
+> output and carries both the descriptive (1999–2010) and gate (1999–2015) fits, tagged by
+> `fit_period`. `scenario_lab_coefficients.csv` is what the application reads and carries the
+> 1999–2015 fit tagged `purpose = scenario_lab`. Under §15 the gate window and the Scenario Lab
+> window are the same, so those rows are the same regression — asserted in
+> `tests/test_expected_signs.py` so the two cannot silently diverge. Keeping them in separate files
+> means the app never depends on a Phase 0 artifact, and a future change to either window shows up
+> as a test failure rather than as a quietly different number in the interface.
 
 ---
 

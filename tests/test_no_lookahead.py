@@ -8,11 +8,13 @@ costs, rolling hedge betas — and are declared below as skips naming the phase
 that unblocks them, so the obligation is visible in the test output rather than
 remembered.
 
-    §16.1 item                                    status at Phase 1
-    1  future perturbation                        LIVE (panel + sensitivity fit)
+    §16.1 item                                    status at Phase 2
+    1  future perturbation                        LIVE (panel, sensitivity fit,
+                                                   rolling fit, event labels)
        ... its prediction/weight clause           pending Phase 3/4
     2  training-window standardization only       LIVE (fit-window mu/sigma)
-    3  training window precedes predicted month   LIVE as period isolation
+    3  training window precedes predicted month   LIVE as period isolation, and
+                                                   as event t scored on t+1
     4  weights fixed before realized returns      pending Phase 4
     5  costs charged whenever weights change      pending Phase 4
     6  missing month-ends handled per §4.3        LIVE
@@ -22,6 +24,14 @@ remembered.
 CLAUDE.md requires new estimation code to ship with a test in this file, so the
 pending three are removed by the phase that writes the code they describe, not
 by a later cleanup pass.
+
+Phase 2 added three estimators, and each one is a fresh way to leak. A rolling
+window can read past its own edges; an expanding percentile can rank a month
+against months that had not happened; an event study can score month `t` on a
+return from beyond the period boundary — which here means from inside the locked
+test window (§15). All three appear below. Their behavioural coverage lives in
+`test_historical_analysis.py`, `test_event_study.py` and
+`test_stress_scenarios.py`; what is asserted here is only the leak-freedom.
 """
 
 from __future__ import annotations
@@ -32,6 +42,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from src.event_study import MIN_HISTORY_MONTHS, event_labels, expanding_percentile_rank
 from src.features import (
     MOMENTUM_LOCKED_LOOKBACK,
     align_macro_to_anchors,
@@ -39,7 +50,9 @@ from src.features import (
     build_panel,
     momentum_column,
 )
+from src.historical_analysis import rolling_sensitivity
 from src.sensitivity_model import fit_sensitivity
+from src.stress_scenarios import STRESS_SCENARIOS, realized_rotation
 
 # Reasons for the three protections whose subject is not built yet. Each names
 # the module §19 assigns it to, so the skip is a work item and not an excuse.
@@ -434,6 +447,104 @@ def test_momentum_never_enters_the_sensitivity_model(cfg, pretest_panel):
     )
     with pytest.raises(ValueError, match="momentum"):
         fit_sensitivity(pretest_panel, contaminated, "development", n_boot=FAST_BOOT)
+
+
+# --------------------------------------------------------------------------
+# Phase 2 estimators (§21): rolling fits, expanding percentiles, event outcomes
+# --------------------------------------------------------------------------
+
+
+def test_future_months_cannot_change_an_earlier_rolling_coefficient(pretest_panel, cfg):
+    """§16.1 item 1 applied to the rolling fit.
+
+    A rolling estimator that reads past the right edge of its window is the
+    quietest leak available in this project: every coefficient still looks
+    plausible, and the chart still slopes the way a reader expects. So the check
+    is the blunt one — rewrite every month after a window and refit.
+    """
+    baseline = rolling_sensitivity(pretest_panel, cfg, window_months=24, n_boot=FAST_BOOT)
+    target = baseline.windows[baseline.windows.fitted].iloc[8]
+
+    tampered = pretest_panel.copy()
+    numeric = tampered.select_dtypes(include=[np.number]).columns
+    tampered.loc[tampered.index > target.window_end, numeric] *= -8.5
+
+    perturbed = rolling_sensitivity(tampered, cfg, window_months=24, n_boot=FAST_BOOT)
+
+    def at_target(rolling):
+        rows = rolling.coefficients
+        return (
+            rows[rows.window_end == target.window_end]
+            .sort_values(["sector", "feature"])
+            .reset_index(drop=True)
+        )
+
+    pd.testing.assert_frame_equal(at_target(baseline), at_target(perturbed))
+
+    # The perturbation must actually bite somewhere, or this proves nothing.
+    later = baseline.windows[baseline.windows.window_start > target.window_end]
+    assert len(later), "No window sits entirely after the cutoff; the test is vacuous."
+
+
+def test_expanding_percentile_ranks_use_no_later_month(pretest_panel, cfg):
+    """§13.1's requirement, as a §16.1 item 1 perturbation on the real panel."""
+    series = pretest_panel["d_credit_bp"]
+    cutoff = series.index[120]
+
+    baseline = expanding_percentile_rank(series, MIN_HISTORY_MONTHS)
+    tampered = series.copy()
+    tampered.loc[tampered.index > cutoff] = 5_000.0
+    perturbed = expanding_percentile_rank(tampered, MIN_HISTORY_MONTHS)
+
+    pd.testing.assert_series_equal(baseline.loc[:cutoff], perturbed.loc[:cutoff])
+    assert not baseline.loc[cutoff:].equals(perturbed.loc[cutoff:])
+
+
+def test_event_labels_do_not_move_when_later_months_are_rewritten(pretest_panel, cfg):
+    """Which months are flagged is fixed by the time each month closes."""
+    baseline = event_labels(pretest_panel, cfg, "development")
+    _, dev_end = cfg.period_bounds("development")
+
+    tampered = pretest_panel.copy()
+    numeric = tampered.select_dtypes(include=[np.number]).columns
+    tampered.loc[tampered.index > dev_end, numeric] = 999.0
+
+    pd.testing.assert_frame_equal(baseline, event_labels(tampered, cfg, "development"))
+
+
+def test_an_event_is_never_scored_on_a_return_outside_its_period(pretest_panel, cfg):
+    """§16.1 item 3 for the event study, where the boundary is the locked window.
+
+    An event at month `t` is scored on `t+1`. The fixture ends 2015-12, so an
+    off-by-one here would score the last pre-test month on 2016-01 — one month
+    of §15's locked test period inside a Phase 2 artifact, invisible in the
+    output it produces.
+    """
+    for period in ("development", "development_plus_validation"):
+        start, end = cfg.period_bounds(period)
+        labels = event_labels(pretest_panel, cfg, period)
+
+        assert labels.outcome_month.min() >= start
+        assert labels.outcome_month.max() <= end
+        assert (labels.outcome_month > labels.month).all()
+
+
+def test_stress_scenario_realized_returns_stop_at_the_pre_test_boundary(cfg, pretest_panel):
+    """§15 as code: Phase 2 may not read realized sector returns after 2015.
+
+    The gate lives in `realized_rotation`. Its negative case — that opening it
+    changes the answer — is in `test_stress_scenarios.py`; what belongs here is
+    that the default withholds exactly the episodes §15 protects.
+    """
+    _, pretest_end = cfg.period_bounds("development_plus_validation")
+    realized = realized_rotation(pretest_panel, cfg)
+
+    computed = realized[realized.realized_status == "computed"]
+    assert len(computed), "Nothing computed at all would pass this vacuously."
+
+    windows = {s["name"]: s["end"] for s in STRESS_SCENARIOS}
+    assert all(windows[name] <= pretest_end for name in computed.scenario.unique())
+    assert not computed.in_locked_test_window.any()
 
 
 # --------------------------------------------------------------------------

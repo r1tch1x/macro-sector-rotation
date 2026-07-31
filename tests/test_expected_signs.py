@@ -18,6 +18,7 @@ from src.sensitivity_model import (
     SOFT_CHECKS,
     evaluate_expected_signs,
     fit_sensitivity,
+    hard_gate_passed,
 )
 
 # Bootstrap replications are reduced here: the gate asserts on HC3 t-statistics,
@@ -198,3 +199,35 @@ def test_xle_oil_r2_is_material(results):
         (results.coefficients.sector == "XLE") & (results.coefficients.feature == "oil_ret")
     ].iloc[0].partial_r2
     assert partial > 0.15, f"XLE oil partial R²={partial:.3f} is implausibly low."
+
+
+# --------------------------------------------------------------------------
+# Phase 2 — what the Scenario Lab is served (v2.2)
+# --------------------------------------------------------------------------
+
+
+def test_the_scenario_lab_serves_gate_passing_coefficients(cfg, pretest_panel):
+    """§15's fit table puts both windows at 1999-2015, so they are one regression.
+
+    That coincidence is load-bearing and worth pinning down. The Scenario Lab's
+    headline numbers are the *same estimates* the §6.1 hard gate passed, not a
+    parallel fit that happens to look similar — so a future edit that moves
+    `scenario_lab_period` off the gate window would ship ungated coefficients to
+    the application, which is the failure this asserts against.
+    """
+    assert cfg.scenario_lab_period == cfg.phase0_gate_period
+
+    gate_fit = fit_sensitivity(pretest_panel, cfg, cfg.phase0_gate_period, n_boot=TEST_N_BOOT)
+    lab_fit = fit_sensitivity(pretest_panel, cfg, cfg.scenario_lab_period, n_boot=TEST_N_BOOT)
+
+    import pandas as pd
+
+    pd.testing.assert_frame_equal(gate_fit.coefficients, lab_fit.coefficients)
+    assert hard_gate_passed(evaluate_expected_signs(lab_fit))
+
+
+def test_the_scenario_lab_window_stops_before_the_locked_test_period(cfg):
+    """§15: the application is served pre-test coefficients until Phase 5 says otherwise."""
+    test_start, _ = cfg.period_bounds("test")
+    _, lab_end = cfg.period_bounds(cfg.scenario_lab_period)
+    assert lab_end < test_start
