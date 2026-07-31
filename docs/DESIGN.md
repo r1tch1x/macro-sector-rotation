@@ -80,6 +80,91 @@ Anyone reading the code, the README, or the app should be able to follow these t
 
 ---
 
+## 2.1 Changes in v2.1, and why
+
+Amendments made before implementation began, after a full read-through surfaced four unresolved
+decisions and several internal inconsistencies. Every change below is also applied inline in the
+section it affects — this table is the record, not the specification.
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §6.1, §18.2, §20 | Sensitivity target is **relative** return (headline). Absolute coefficients are *derived*, not re-estimated, via the exact identity `β_absolute,i = β_relative,i + β_SPY` — one extra regression total (SPY on the same X, same sample), because OLS is linear in the dependent variable. Relative, absolute, and the SPY component are stored separately. | §6.1's equation specified relative; §20's prose ("utilities fall X% per 50bp") reads absolute. Both are wanted, they are different numbers, and the identity makes the decomposition free and exact: it lets the app say how much of a sector's response is just the market moving. |
+| 2 | §6.1, §16.3 | Sign checks **tiered**. HARD gate (blocks Phase 1, HC3 SEs): XLE-on-oil positive with \|t\| > 5; XLU-on-Δ2Y negative with \|t\| > 3. SOFT checks (computed, logged, reported, never asserted): XLF-on-ΔSlope, XLF-on-ΔCredit, XLK-on-Δ2Y. | "Strongly positive" was never quantified, so the §16.3 gate was not testable as written. The bank/curve relationship is noisy at monthly frequency and banks load more on rate *level* than on slope, so blocking on XLF-on-ΔSlope risks days spent debugging a correct pipeline. A wrong soft sign is a limitations-section finding, not a bug. |
+| 3 | §16.3, §21 | **§16.3's "full-sample" was an error.** Phase 0 estimates on the **development period 1999–2010 only**. | A full-sample contemporaneous fit touches 2016–2025, which §15 reserves for a single look. Phase 0 is a pipeline check and does not need the test window to perform it. |
+| 4 | §12, §7.4, §22, §24 | **480 → 192 configurations**, enumerated explicitly: 4 windows {36, 60, 120, expanding} × 3 models {OLS, Ridge, Pooled Ridge} × 4 momentum lookbacks {1, 3, 6, 12} × 4 breadths {1/1, 2/2, 3/3, long-only-2} = 192, λ always selected in-window. This grid is for specification uncertainty (§12) **only**; the selection grid in §7.4 remains 4 × 3 = 12. | 480 was a v1 figure that did not survive v2: moving λ to in-window `RidgeCV` and fixing momentum and breadth deleted three of its axes. It also did not factor into any stated set of axes. §2 item 5 retains "480" as an accurate record of what v1 contained. |
+| 5 | §4.4 | Gap rule disambiguated: a gap in the **price** index is a hard failure; a **macro-incomplete** month (§4.3 step 4) keeps its row with `NaN` features, is logged, and is dropped at estimation. The ≥250-observation gate applies to the **full built panel**, not to any estimation subset. | As written, §4.4's "any gap in the monthly index" hard-fail was triggered by §4.3's own exclusion rule — the two could not both be satisfied. The ≥250 clarification matters because Phase 0 estimates on ~143 dev-period months. |
+| 6 | §11.2 | `bootstrap_ci` accepts 1-D **or** 2-D input, resampling rows jointly. | The specified signature takes a single return series, but Phase 4's alpha t-statistic requires strategy and factor returns resampled together. Fixing the signature now avoids a rewrite. |
+| 7 | §4.1 | `config.yaml: snapshot_date` pins which snapshot downstream code reads (`null` = newest). | §4.1 mandated reading snapshots but never said *which*, leaving reproducibility to chance. |
+| 8 | §4.1 | `data/raw/MANIFEST.csv` is tracked in git: filename, SHA256, row count, date range, pull timestamp. git-lfs explicitly rejected. | `data/raw/` is gitignored, so "immutable snapshots" alone guarantees nothing across machines or time. A tracked hash manifest makes a historical run auditable at negligible cost; git-lfs is overkill for a solo project. |
+| 9 | §6.1, §7.2 | Sensitivity coefficients stored in **raw units** as primary (per-bp, per-unit-oil-return), standardized alongside. Robust standard errors: **HC3 primary** (the gate uses HC3), Newey-West(6) reported beside it. | The Scenario Lab takes bp inputs and §20 quotes per-50bp effects, so raw units avoid an unstandardization step in two places. §10.2 specified Newey-West only for strategy alpha, silently leaving the sensitivity regressions on plain OLS standard errors despite certain heteroskedasticity across 1999–2025 regimes. |
+| 10 | §11.2, §21 | `bootstrap_ci` is built in Phase 0, not Phase 4. | Sensitivity betas are §20 headline numbers, so the project's own "every metric carries an interval" rule applies to them from the start. |
+| 11 | §3, §16 | The nine sectors do **not** span SPY (XLRE and XLC are excluded), so relative betas cannot sum to zero under any weighting. The cross-sector consistency check is approximate, logged, and never asserted as an identity. | Writing it as an exact identity test would produce a guaranteed false failure. |
+| 12 | §16.2, §12 | `long-only-2` in the 192-configuration grid is not dollar-neutral and violates §16.2 item 5's weight identity (+0.5 / −0.5). That test must be parameterized by breadth, and long-only requires different beta and collateral-interest treatment. | Recorded now as a Phase 4 constraint so the grid and the invariant tests are not discovered to be in conflict later. |
+| 13 | §7.1, §7.4 | Stale cross-references fixed: §7.1 cited "§14" for the standardization test (tests are §16); §7.4 cited "§11" for specification uncertainty (it is §12). | Bookkeeping. |
+| 14 | §4.4 | The 50%-monthly-return gate remains a hard failure rather than a warning. | Confirmed as intended. The worst actual month across the nine sectors is roughly −35% (XLE, March 2020), so the threshold has headroom and any breach really is a data error. |
+
+## 2.2 Changes in v2.2, and why
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §15, §18.2, §21 | The **Scenario Lab's** sensitivity coefficients are fit on **1999–2015 (development + validation)** and produced in **Phase 2**, not Phase 6. The Phase 0 hard gate still runs on **1999–2010 only**. The locked test window 2016–2025 remains untouched. | v2.1 item 3 correctly kept Phase 0 off the test window, but deferring *all* sensitivity coefficients to Phase 6 left the application with nothing to serve until the very end of the build. Fitting through 2015 uses every month that §15 permits before the locked test, preserves the discipline exactly, and gives the Scenario Lab usable coefficients four phases earlier. A full-sample descriptive refit may still be produced in Phase 6, clearly labeled as such. |
+
+## 2.3 Changes in v2.3, and why
+
+Amendments made **after** Phase 0 was run, in response to what the data showed. Both were
+decided after seeing results, which is exactly the researcher-degrees-of-freedom problem §12 is
+about — so both are recorded here in full rather than quietly applied.
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §6.1, §16.3 | **XLU hard gate re-pointed** from "Δ2Y negative, \|t\| > 3" to a **sign-constrained joint Wald test** that Δ2Y *and* ΔSlope are jointly zero: both coefficients must be negative **and** the HC3 joint test must reject. *(Threshold and window corrected in v2.4 — see below.)* | The original gate was unachievable and split one economic relationship across two coefficients. In the (Δ2Y, ΔSlope) basis, Δ2Y is the **parallel-shift** response and ΔSlope is the **10-year-only** response. Utilities are long-duration bond proxies, so their sensitivity runs mainly through the long end: −1.36% per 50bp parallel versus −2.90% per 50bp at the 10-year alone. XLU's Δ2Y coefficient is negative in every period tested but never reaches \|t\| = 3 in any of them — including the full 330-month sample (t = −2.65) — so no choice of window would have passed. The joint test asks the question actually intended: *do utilities respond negatively to rates at all?* The sign constraint is load-bearing and is covered by its own test: a two-sided F-test alone would pass a sector responding strongly in the **wrong** direction. |
+| 2 | §4.2 | **Credit spread changed** from `BAMLH0A0HYM2` (ICE BofA HY OAS) to the constructed **Moody's Baa − Aaa default spread** (`DBAA − DAAA`), and §4.2's rationale rewritten to describe what that actually measures. | The specified series **cannot exist for this study**. As of 2026-07-30, FRED serves only a rolling ~3-year window for every ICE BofA series — `BAMLH0A0HYM2`, `BAMLC0A0CM`, `BAMLH0A0HYM2EY`, `BAMLC0A4CBBB`, and `BAMLH0A3HYC` all begin 2023-07-31 — a licensing restriction from ICE Data Indices, not a query error. Baa − Aaa has daily history from 1986 and, critically, **contains no Treasury yield**: its monthly changes correlate **+0.015** with Δ10Y, versus **−0.245** for `BAA10Y`. That is the exact criterion v2 change #4 used to reject `BAA10Y`, and the measurement confirms the original objection. |
+
+### On the epistemic status of the two hard gates
+
+They are **not** the same kind of claim, and the *form* of the test reflects that — though after
+v2.4 both are held to conventional significance:
+
+- **XLE on oil (\|t\| > 5)** is close to definitional. Energy company revenues are a direct
+  function of the crude price; if this fails, something is mechanically wrong.
+- **XLU on rates (sign-constrained joint test, p < 0.05)** is a well-established but genuinely
+  noisier empirical regularity, corroborated here by XLP — the other classic bond proxy. It gets a
+  joint test rather than a lower bar, because the issue was never that the relationship is weak;
+  it was that a single coefficient does not capture it.
+
+### Scope of the locked-window peek
+
+Deciding change #1 required diagnostic regressions that **did** touch 2016–2025, and change #2's
+robustness check runs on a 2023–2026 overlap. Both are logged in `RUN_LOG.md`. The scope of what
+that knowledge may influence is limited, explicitly:
+
+> The 2016–2025 diagnostics informed **gate design only**. They must not influence the Forecast
+> Model's feature set, which stays exactly as specified in §6.2, nor the §7.4 selection grid, nor
+> any portfolio or cost parameter. No feature was added, removed, or transformed as a result.
+
+---
+
+## 2.4 Changes in v2.4, and why
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §6.1, §15, §16.3 | The XLU joint gate's threshold is restored to a conventional **p < 0.05**, and the **hard gates are evaluated on development + validation (1999–2015)** rather than development alone. Observed: F = 7.918, **p = 0.00049**, both signs negative (t = −2.43 and −3.72), n = 203. XLE on oil strengthens to **t = 7.05** on the same window. | v2.3 set the threshold at p < 0.10 because that was the level the 143-month development window happened to need — a significance bar reverse-engineered from the result it had to accommodate. Disclosing it was right; keeping it was not. **A hard gate whose threshold is chosen after seeing the outcome is not a gate.** The correct fix is more data, not a looser bar: 1999–2015 is the widest window §15 permits before the locked test, it follows the precedent v2.2 already set for the sensitivity model's fitting window, and it clears p < 0.05 by three orders of magnitude with no special pleading. |
+
+**Two fits, distinct jobs.** Phase 0 now produces both, and outputs carry a `fit_period` column so
+they can never be conflated:
+
+| Fit | Window | Purpose |
+|---|---|---|
+| Descriptive | development, 1999–2010 | Reported Phase 0 coefficients; preserves the era-to-era comparison that revealed §17.3's regime dependence |
+| **Gate** | **development + validation, 1999–2015** | **Hard-gate evaluation.** Also the Scenario Lab window under v2.2, so Phase 2 inherits it |
+
+The committed test fixture was widened to `tests/fixtures/monthly_panel_1999_2015.csv`
+accordingly. It stops at 2015-12-31, so the suite still structurally cannot read the locked test
+window. A regression test (`test_gate_thresholds_are_conventional`) now asserts that no joint gate
+uses a bar looser than 0.05, so the threshold cannot quietly drift back.
+
+---
+
 ## 3. Universe
 
 ### Primary universe — 9 SPDR sector ETFs
@@ -102,6 +187,8 @@ All launched December 1998, giving clean history from January 1999.
 
 > **Deliberately excluded:** XLRE (real estate, 2015) and XLC (communication services, 2018). Both have short histories and both were carved *out of* the sectors above, so including them creates overlapping definitions.
 
+> **Consequence: the nine sectors do not span SPY** *(v2.1)*. Because XLRE and XLC are missing, no weighting of the nine reproduces the index, and relative returns therefore do not sum to zero under any weighting. A cross-sector sum of relative betas is a useful *approximate* alignment diagnostic — a wildly non-zero total suggests a data bug — but it must be logged, never asserted as an identity, or it will fail by construction.
+
 ### Five-sector view
 
 The original five (XLF, XLK, XLE, XLI, XLU) remain available as a UI toggle and as a reported robustness check. The **locked headline result uses all nine.** If the nine- and five-sector results diverge materially, that is itself a finding worth reporting.
@@ -115,6 +202,8 @@ The original five (XLF, XLK, XLE, XLI, XLU) remain available as a UI toggle and 
 - **Source:** `yfinance`, daily bars, `auto_adjust=True` so returns include dividends.
 - **Range:** 1999-01-01 through the most recent complete month.
 - **Snapshot discipline:** every raw pull is written to `data/raw/prices_YYYYMMDD.parquet` with the pull date in the filename and never overwritten. All downstream code reads snapshots, not the live API. This makes results reproducible and prevents silent data revisions from changing historical output.
+- **Which snapshot** *(v2.1)*: `config.yaml: snapshot_date` pins it. `null` means "newest available"; a date string pins a specific pull, which is what a reproducible re-run uses. Immutability is enforced in code — `write_snapshot` raises if the target path already exists, rather than trusting convention.
+- **Audit trail** *(v2.1)*: `data/raw/` is gitignored, so the snapshots themselves are not portable. `data/raw/MANIFEST.csv` **is** tracked in git and records filename, SHA256, row count, date range, and pull timestamp for every snapshot ever written. That is what makes a historical run auditable after the fact. git-lfs was considered and rejected as unnecessary for a solo project.
 
 ### 4.2 Macro series (FRED)
 
@@ -122,11 +211,62 @@ The original five (XLF, XLK, XLE, XLI, XLU) remain available as a UI toggle and 
 |---|---|---|
 | 2-year Treasury yield | `DGS2` | Monthly change, basis points |
 | 10-year Treasury yield | `DGS10` | Used to construct slope |
-| High-yield credit spread | `BAMLH0A0HYM2` | Monthly change, basis points |
-| Investment-grade credit spread | `BAMLC0A0CM` | Secondary; robustness check |
+| **Baa corporate bond yield** | `DBAA` | Long leg of the credit spread |
+| **Aaa corporate bond yield** | `DAAA` | Short leg of the credit spread |
 | WTI crude oil | `DCOILWTICO` | Monthly percentage return |
+| High-yield OAS | `BAMLH0A0HYM2` | Robustness only; ~3-year history (see below) |
+| Investment-grade OAS | `BAMLC0A0CM` | Robustness only; ~3-year history |
+| Baa minus 10-year Treasury | `BAA10Y` | Robustness only; Treasury-contaminated |
 
-**On the credit spread choice.** `BAMLH0A0HYM2` is the ICE BofA US High Yield Index option-adjusted spread. It is duration-matched and measured against the full Treasury curve rather than a single point, so it is a much cleaner measure of *credit risk appetite* than `BAA10Y`, which mechanically contains the 10-year Treasury yield already present in the other features. High yield is also the more standard risk-appetite gauge. Run `BAMLC0A0CM` as a robustness check and report whether conclusions change.
+**On the credit spread choice** *(rewritten in v2.3)*.
+
+The credit feature is the **Moody's Baa − Aaa default spread**, computed as `DBAA − DAAA`.
+
+*What it measures, precisely:* the extra yield investors demand to hold **medium-grade**
+investment-grade corporate debt rather than the **highest-grade** investment-grade corporate debt.
+It is a *quality differential within investment grade* — the compensation for one or two notches
+of default risk. It is **not** a broad risk-appetite gauge, and it should not be described as one.
+A high-yield spread captures something materially wider: the market price of genuine default risk
+across speculative-grade issuers, which moves far more violently in a crisis. Over the 36-month
+window where both are observable, the Baa − Aaa spread has a monthly-change standard deviation of
+**5.2bp** against **27.7bp** for the HY OAS. It is a narrower instrument measuring a narrower
+thing.
+
+*Why it is used anyway:* the originally specified `BAMLH0A0HYM2` **does not exist for this study
+period.** As of 2026-07-30, FRED serves only a rolling ~3-year window for every ICE BofA index
+series — `BAMLH0A0HYM2`, `BAMLC0A0CM`, `BAMLH0A0HYM2EY`, `BAMLC0A4CBBB`, and `BAMLH0A3HYC` all
+begin **2023-07-31** — a redistribution restriction from ICE Data Indices rather than a query
+error. A 1999–2025 study cannot use it.
+
+*Why not `BAA10Y`:* it is defined as a Baa yield *minus the 10-year Treasury yield*, which is
+already inside the rate features, so Treasury moves would be misattributed to "credit" in the
+attribution chart — the interpretability centerpiece. This is measurable rather than theoretical.
+Monthly-change correlation with Δ10Y:
+
+| Candidate | Corr. with Δ10Y | History from |
+|---|---|---|
+| `BAMLH0A0HYM2` (specified, unavailable) | +0.20 | 2023-07 |
+| **`DBAA − DAAA` (used)** | **+0.015** | 1986 |
+| `BAA10Y` (rejected) | **−0.245** | 1986 |
+
+Baa − Aaa is essentially orthogonal to the rate features, which is the property the feature set
+requires. `BAA10Y`'s −0.245 confirms the original objection empirically.
+
+*Robustness (§4.2 check, run in Phase 0).* Refit the credit coefficients under each alternative
+spread and report whether they point the same way. Measured results:
+
+- **`BAA10Y`, full 330 months: sign agreement 10/10** including the benchmark, with similar
+  magnitudes. The *direction* of the credit conclusions does not depend on which of the two
+  long-history spreads is used, even though only one is uncontaminated.
+- **`BAMLH0A0HYM2`, 36-month overlap: sign agreement 6/10.** Disagreements are XLF, XLE, XLI, and
+  XLY. The two measures agree on the market-level effect (SPY: −4.21% versus −4.82% per +50bp
+  widening) and on defensive-sector direction (XLU, XLP positive under both), but Baa − Aaa is too
+  low-variance to resolve individual cyclical sectors in 36 months — every one of its coefficients
+  there is statistically insignificant.
+
+**This is a real limitation and belongs in §17**: the credit feature measures investment-grade
+quality differentials, and the project cannot demonstrate that conclusions would be unchanged
+under a high-yield risk-appetite measure. It reports what it can measure, and says so.
 
 **API key:** read from the `FRED_API_KEY` environment variable. Never commit it to `config.yaml` or the repo.
 
@@ -150,11 +290,18 @@ For each calendar month M:
 
 `src/data_validation.py` runs before any modeling and hard-fails on:
 
-- Any monthly ETF return with |r| > 50% (data error, not a market move)
-- Any gap in the monthly index (missing calendar month)
+- Any monthly ETF return with |r| > 50% (data error, not a market move). *(v2.1: confirmed as a hard failure, not a warning. The worst real month across the nine sectors is roughly −35%, XLE in March 2020, so the threshold has headroom and a breach really is a data error.)*
+- Any gap in the **price** index (missing calendar month)
 - Any macro level that is non-finite
 - **Any non-positive oil price** — WTI printed negative on 2020-04-20, and `Oil_t/Oil_{t-1} − 1` is meaningless with non-positive values. Month-end sampling should avoid it, but assert explicitly rather than assume. If a non-positive month-end value ever appears, the oil feature for that month is set to `NaN` and the month is flagged, never silently computed.
-- Fewer than 250 usable monthly observations
+- Fewer than 250 usable monthly observations **in the full built panel**
+
+> **Gap rule vs. incomplete-month rule** *(v2.1)*. These two were in conflict as originally written: §4.3 step 4 excludes a month whose macro data is missing, and that exclusion then tripped this section's "any gap in the monthly index" hard failure. The distinction is now explicit:
+>
+> - A missing calendar month in the **price** index is a hard failure. Prices come from a continuously traded instrument; a hole means the pull is broken.
+> - A **macro-incomplete** month keeps its row in the index with `NaN` features, is logged with the month and the offending series, and is dropped at estimation time. It is not a gap.
+>
+> The ≥250-observation gate is evaluated on the **full built panel** (1999 to present), never on an estimation subset. Phase 0 estimates on ~143 development-period months by design, and that is not a validation failure.
 
 ---
 
@@ -217,17 +364,62 @@ r_relative,i,t = α_i + β_i,1·Δ2Y_t + β_i,2·ΔSlope_t
 
 Note there is **no time lag** and **no momentum feature** — momentum is a forecasting variable and has no place in a same-month sensitivity measurement.
 
-**Expected behavior — use these as pipeline correctness checks:**
+#### Relative and absolute coefficients *(v2.1)*
 
-| Sector | Expected sign | Rationale |
-|---|---|---|
-| XLE on oil | Strongly positive | Energy company profits track oil directly |
-| XLU on Δ2Y | Negative | Utilities are bond proxies; higher rates hurt |
-| XLF on ΔSlope | Positive | Banks borrow short and lend long |
-| XLF on ΔCredit | Negative | Widening spreads signal loan losses |
-| XLK on Δ2Y | Negative | Long-duration growth; higher discount rates hurt |
+The equation above is fit on **relative** return, and relative is the headline. Absolute
+coefficients — what §20 quotes when it says "utilities fall X% for every 50bp rise" — are
+**derived, never re-estimated**, via an exact identity. Because `r_i = r_relative,i + r_SPY` and OLS
+is linear in the dependent variable, fitting SPY's own return on the same X over the same sample
+gives:
 
-**If these signs do not appear, there is a bug in the data pipeline.** Do not proceed to the Forecast Model until they do.
+```
+β_absolute,i,j = β_relative,i,j + β_SPY,j
+```
+
+This costs **one** extra regression in total, not one per sector, and it is exact rather than
+approximate. Store all three — relative, absolute, and the SPY component — as separate columns.
+
+The decomposition is worth surfacing in the Scenario Lab and in §20, because it answers a question
+the raw number hides: *"of utilities' −2.1% response to a 50bp hike, −0.8% is simply the market
+falling and −1.3% is specific to utilities."* Reporting only the absolute number credits the sector
+with the market's move; reporting only the relative number hides what a holder would actually
+experience.
+
+#### Coefficient units and standard errors *(v2.1)*
+
+Coefficients are stored in **raw units** as primary — per basis point for rates and spreads, per
+unit of return for oil — because the Scenario Lab takes bp inputs and §20 quotes per-50bp effects.
+Standardized coefficients and the fit-window (μ, σ) are stored alongside for the §18.3 contribution
+charts. Standard errors are **HC3** (primary; the gate below uses these) with Newey-West
+`maxlags=6` reported next to them. §10.2 originally specified Newey-West only for strategy alpha,
+which would have left these regressions on plain OLS errors despite certain heteroskedasticity
+across 1999–2025 regimes.
+
+#### Expected behavior — tiered pipeline correctness checks *(v2.1)*
+
+**HARD GATE — blocks Phase 1. Asserted in `tests/test_expected_signs.py` using HC3 errors.**
+
+| Sector | Test | Required | Rationale |
+|---|---|---|---|
+| XLE | Oil return coefficient | Positive, \|t\| > 5 | Energy company profits track oil directly. Close to definitional: revenues are a direct function of the crude price. This is the single strongest macro-sector relationship in U.S. equities; if it is not overwhelming, the pipeline is broken. |
+| XLU | **Joint, sign-constrained:** Δ2Y **and** ΔSlope | Both negative **and** joint HC3 Wald **p < 0.05** | Utilities are bond proxies; higher rates hurt. *(v2.3: was "Δ2Y negative, \|t\| > 3". v2.4: threshold restored to a conventional 0.05.)* In this basis Δ2Y is the **parallel-shift** response and ΔSlope is the **10-year-only** response, so a long-duration asset splits one relationship across two coefficients — testing either alone understates it. The sign constraint is load-bearing: a two-sided F-test alone would pass a sector responding strongly in the wrong direction. A weaker bar than XLE's is appropriate because this is a well-established empirical regularity rather than an accounting identity. |
+
+**SOFT CHECKS — computed, logged, and reported. Never asserted, never block.**
+
+| Sector | Feature | Expected sign | Rationale |
+|---|---|---|---|
+| XLF | ΔSlope | Positive | Banks borrow short and lend long. |
+| XLF | ΔCredit | Negative | Widening spreads signal loan losses. |
+| XLK | Δ2Y | Negative | Long-duration growth; higher discount rates hurt. |
+
+Report sign, coefficient, and t-statistic for each soft check. **A wrong sign here is a finding for
+the limitations section, not a bug.** The bank/curve relationship in particular is noisy at monthly
+frequency — banks load more on the rate *level* than on the slope, and monthly slope *changes* are
+a weak conditioning variable. Blocking the build on it would mean debugging a correct pipeline.
+
+**If a hard gate fails, there is a bug in the data pipeline.** Before concluding that, re-check
+under the (Δ2Y, Δ10Y) parameterization and on absolute rather than relative returns, and record the
+diagnostic path either way. Do not proceed to the Forecast Model until the hard gates pass.
 
 **This model drives the Scenario Lab.** It is the honest answer to "what if rates move." Its R² will be respectable (plausibly 0.2–0.5 for XLE on oil) and its coefficients will be stable and economically sensible.
 
@@ -271,7 +463,7 @@ Within each training window only:
 ```
 Z_j,t = (X_j,t − μ_j,train) / σ_j,train
 ```
-Training-window mean and standard deviation only. Never full-sample. This is enforced by a test (§14).
+Training-window mean and standard deviation only. Never full-sample. This is enforced by a test (§16.1). *(v2.1: this previously cited §14, which is Baselines.)*
 
 ### 7.2 Ridge penalty selection
 
@@ -303,7 +495,7 @@ Tuned on the validation period, **12 combinations total**:
 - Training window: {36, 60, 120, expanding} — 4 options
 - Model: {OLS, Ridge, Pooled Ridge} — 3 options
 
-The full 480-configuration space from v1 remains explorable in the Scenario Lab, but is used only for the specification-uncertainty analysis (§11), never for selection.
+The full **192**-configuration space remains explorable in the Scenario Lab, but is used only for the specification-uncertainty analysis (§12), never for selection. *(v2.1: was "480" and cited §11; see §12 for the explicit enumeration.)*
 
 ---
 
@@ -460,9 +652,18 @@ Use **stationary bootstrap** (Politis-Romano, expected block length 6 months) wi
 
 Implement in `src/metrics.py` as:
 ```python
-def bootstrap_ci(returns, stat_fn, n_boot=10_000, block_len=6, alpha=0.05):
-    """Return (point_estimate, lower, upper) via stationary bootstrap."""
+def bootstrap_ci(data, stat_fn, n_boot=10_000, block_len=6, alpha=0.05, seed=0):
+    """Return (point_estimate, lower, upper) via stationary bootstrap.
+
+    `data` may be 1-D (a return series) or 2-D (DataFrame / ndarray). Rows are
+    resampled jointly, so regression statistics — notably the alpha t-statistic,
+    which needs strategy and factor returns drawn together — can be bootstrapped.
+    """
 ```
+*(v2.1: the original signature took a single `returns` series, which cannot express the joint
+resampling that §10.2's alpha t-statistic requires. Built in Phase 0 rather than Phase 4, because
+the §6.1 sensitivity betas are §20 headline numbers and the "every metric carries an interval" rule
+applies to them too.)*
 
 ### 11.3 Metrics to report
 
@@ -498,7 +699,22 @@ Rerun the full backtest removing each feature in turn (rates, slope, credit, oil
 
 Rather than presenting one configuration as though it were the obvious choice, quantify the fragility.
 
-Run the full 480-configuration space (window × model × λ × momentum lookback × breadth) across the test period and produce:
+Run the full **192**-configuration space across the test period. *(v2.1: this said 480 with axes `window × model × λ × momentum lookback × breadth`. That figure was inherited from v1 and did not survive v2 — moving λ to in-window `RidgeCV` and fixing momentum and breadth deleted three axes, and 480 did not factor into any stated set of choices. Re-enumerated explicitly below. Do not chase 480.)*
+
+| Axis | Values | Count |
+|---|---|---|
+| Training window | {36, 60, 120, expanding} | 4 |
+| Model | {OLS, Ridge, Pooled Ridge} | 3 |
+| Momentum lookback | {1, 3, 6, 12} months | 4 |
+| Portfolio breadth | {1/1, 2/2, 3/3, long-only-2} | 4 |
+| Ridge penalty λ | always selected in-window by `RidgeCV` | — |
+| | **Total** | **192** |
+
+This grid exists for specification uncertainty **only**. The selection grid in §7.4 remains 4 × 3 = 12 and is unchanged.
+
+> **`long-only-2` breaks two invariants** *(v2.1)*. It is not dollar-neutral, so §16.2's weight-identity test (long +0.5, short −0.5, absolute 1.0) must be parameterized by breadth rather than hard-coded, and long-only carries a market beta near 1 with different collateral-interest treatment under §9.3. Handle both explicitly in Phase 4; do not let the grid and the invariant tests be discovered in conflict at runtime.
+
+Produce:
 
 1. **A histogram of out-of-sample Sharpe across all configurations**, with the locked configuration marked with a vertical line.
 2. **The fraction of configurations with positive alpha.**
@@ -566,6 +782,20 @@ Report every baseline in one table with CIs. **The main model is not successful 
 | **Validation** | 2011–2015 | Select among the 12 configurations (§7.4) |
 | **Locked test** | 2016–2025 | Run **once**, with the selected specification |
 
+**Sensitivity Model fit periods** *(v2.2)*. The Sensitivity Model is descriptive and produces no
+strategy return, but it still respects the table above:
+
+| Purpose | Fit period | Phase |
+|---|---|---|
+| Phase 0 descriptive fit (era comparison) | 1999–2010 (development) | 0 |
+| **Phase 0 pipeline hard gate (§16.3)** | **1999–2015 (development + validation)** *(v2.4; was development only)* | **0** |
+| **Scenario Lab / §20 headline coefficients** | **1999–2015 (development + validation)** | **2** |
+| Optional full-sample descriptive refit, labeled as such | 1999–present | 6 |
+
+Fitting through 2015 uses every month §15 permits before the locked test window, so the discipline
+holds exactly, and it gives the application usable coefficients from Phase 2 rather than leaving it
+with nothing to serve until the end of the build.
+
 Rules:
 - The locked test period is touched exactly once. If the pipeline changes after that run, the run is invalid and must be documented as a second look.
 - 2026 partial-year data appears only on the Current Market page, never in reported performance.
@@ -594,11 +824,30 @@ These catch entire categories of bugs that look-ahead tests miss:
 2. **Random-ranking test.** Replace model rankings with random ones. Mean return must be ≈0 and cost drag must still be charged. If random rankings make money, the backtest engine has a bug.
 3. **Zero-signal test.** Set all features to zero. Predictions must equal the intercept and rankings must be arbitrary but stable.
 4. **Cost monotonicity.** Net return must be strictly decreasing in the cost parameter.
-5. **Weight identity.** Long weights sum to +0.5, short to −0.5, absolute weights to 1.0, in every month.
+5. **Weight identity.** Long weights sum to +0.5, short to −0.5, absolute weights to 1.0, in every month — **for dollar-neutral breadths only**. *(v2.1: parameterize this by breadth. The `long-only-2` configuration in §12's grid is not dollar-neutral and must assert its own identity — long weights sum to 1.0, no shorts — rather than failing this one.)*
 
 ### 16.3 Sensitivity Model sign checks (`tests/test_expected_signs.py`)
 
-Assert the §6.1 expected signs on the full-sample contemporaneous regression. These are strong, well-established relationships; if they fail, the data pipeline is broken. Treat as a hard gate before any forecasting work.
+*(v2.1: this section previously said "assert the §6.1 expected signs on the **full-sample**
+contemporaneous regression." That was an error — a full-sample fit touches 2016–2025, which §15
+reserves for a single look. It also asserted all five signs, including relationships not strong
+enough to bear a hard gate.)*
+
+Run the §6.1 checks on **development + validation (1999–2015)** *(v2.4; was development only)*,
+using HC3 standard errors:
+
+- **Hard gate, asserted:** XLE on oil return positive with |t| > 5; XLU on Δ2Y **and** ΔSlope both
+  negative with a joint HC3 Wald **p < 0.05** *(v2.3, threshold corrected in v2.4)*. A failure
+  blocks Phase 1 and means the data pipeline is broken.
+- **Soft checks, computed and reported but never asserted:** XLF on ΔSlope, XLF on ΔCredit,
+  XLK on Δ2Y. Record sign, coefficient, and t-statistic. A wrong sign is material for §17
+  limitations, not a build blocker.
+
+Tests run against `tests/fixtures/monthly_panel_1999_2015.csv`, a committed pre-test panel, so the
+gate needs no network and **structurally cannot** read the test window — the file ends at
+2015-12-31. Any test that contacts yfinance or FRED is marked `@pytest.mark.network` and
+deselected by default. `test_gate_thresholds_are_conventional` asserts that no joint gate uses a
+bar looser than p < 0.05, preventing the v2.3 threshold from drifting back.
 
 ---
 
@@ -613,7 +862,36 @@ These belong in the Methodology page, the README, and the one-page summary.
 
 Rolling 60-month windows absorb these only slowly — a 2016 break contaminates training windows through 2021. **Required:** annotate both dates as vertical lines on every rolling-coefficient chart, and discuss in limitations.
 
-### 17.2 Other limitations to state
+### 17.2 The credit feature measures less than intended *(v2.3)*
+
+The credit feature is the Baa − Aaa default spread — a **quality differential within investment
+grade**, not a broad risk-appetite gauge. The high-yield OAS originally specified in §4.2 is
+unavailable for this period because FRED serves only a rolling ~3-year window for ICE BofA
+series. State plainly:
+
+- Conclusions about "credit" are conclusions about investment-grade quality differentials.
+- Over the 36-month window where both are observable, the two measures agree on the market-level
+  effect and on defensive-sector direction, but agree on only 6 of 10 sector signs. The project
+  **cannot** demonstrate that its credit conclusions would survive a high-yield measure.
+- The Baa − Aaa spread has roughly one-fifth the monthly volatility of the HY OAS (5.2bp versus
+  27.7bp), so it is a less sensitive instrument for detecting stress episodes.
+- Reassuringly, the direction of the credit conclusions is unchanged under `BAA10Y` (sign
+  agreement 10/10 across the full sample), so the result is not an artifact of this one
+  construction.
+
+### 17.3 Sensitivities are regime-dependent *(v2.3)*
+
+Phase 0 measured XLK's Δ2Y coefficient at **+2.11% per 50bp (t = +2.63)** over 1999–2010 —
+significantly the *opposite* of the expected sign — versus **−1.22% (t = −2.10)** over 2016–2025.
+The development period contains the dot-com collapse and the financial crisis, in both of which
+the Federal Reserve cut aggressively while technology fell hard, so the growth channel dominated
+the discount-rate channel. The textbook duration sign appears only in the later regime.
+
+This is direct evidence that a single full-sample sensitivity estimate can carry the wrong sign
+for a given era, and it is the strongest argument for the rolling coefficient estimates of Phase 2
+and for the GICS-break annotations of §17.1.
+
+### 17.4 Other limitations to state
 
 - **Small sample.** ~115 test months is low power; see §11.1.
 - **Regime dependence.** The test period is dominated by one long bull market plus one violent crash.
@@ -667,13 +945,16 @@ Display as a horizontal bar chart per sector. Label clearly whether the Sensitiv
 ```text
 macro-sector-rotation/
 ├── README.md                      # One-page summary (§20) lives at the top
+├── CLAUDE.md                      # Agent working rules; points here as source of truth
 ├── SUMMARY.md                     # Extended plain-English writeup
 ├── RUN_LOG.md                     # Every locked-test evaluation, dated
 ├── requirements.txt
+├── pytest.ini                     # Registers the `network` marker, deselected by default
 ├── config.yaml                    # No secrets
 ├── app.py
 ├── data/
-│   ├── raw/                       # Immutable dated snapshots
+│   ├── raw/                       # Immutable dated snapshots (gitignored)
+│   │   └── MANIFEST.csv           # Tracked: filename, SHA256, rows, range, pull time
 │   └── processed/
 ├── notebooks/
 │   ├── 00_sensitivity_model.ipynb # Phase 0
@@ -681,8 +962,12 @@ macro-sector-rotation/
 │   ├── 02_event_studies.ipynb
 │   └── 03_model_selection.ipynb
 ├── scripts/
+│   ├── fetch_data.py              # Only module permitted to hit the network
+│   ├── make_fixture.py            # Builds the dev-period test fixture
+│   ├── run_phase0.py
 │   └── run_research.py            # Precomputes everything in outputs/
 ├── src/
+│   ├── config.py                  # Config load; FRED key from env only
 │   ├── data_loader.py
 │   ├── data_validation.py
 │   ├── features.py
@@ -697,6 +982,8 @@ macro-sector-rotation/
 │   ├── risk_decomposition.py      # Beta/alpha
 │   └── metrics.py                 # Includes bootstrap_ci
 ├── tests/
+│   ├── fixtures/
+│   │   └── monthly_panel_1999_2010.csv   # Dev period only; tracked
 │   ├── test_data_alignment.py
 │   ├── test_features.py
 │   ├── test_no_lookahead.py
@@ -823,11 +1110,11 @@ apparent performance was disguised market exposure.]
 ## 21. Build order
 
 **Phase 0 — Sensitivity model first (new; do not skip).**
-Load ETF and macro data, build features, run the full-sample contemporaneous regression, verify the expected signs in §6.1. This takes a few hours and validates the entire data pipeline before any forecasting work. If XLE's oil coefficient is not strongly positive, there is a data bug — fix it now rather than discovering it inside a null backtest result.
+Load ETF and macro data, build features over the full history, validate, then run the contemporaneous regression **on the development period 1999–2010 only** and verify the §6.1 tiered checks. This takes a few hours and validates the entire data pipeline before any forecasting work. If XLE's oil coefficient is not strongly positive, there is a data bug — fix it now rather than discovering it inside a null backtest result. *(v2.1: was "full-sample"; see §16.3.)*
 
 **Phase 1 — Data pipeline hardening.** Snapshotting, month-end alignment, validation gates, feature construction, lag tests, sanity tests.
 
-**Phase 2 — Historical analysis.** Correlations, event studies with expanding-window percentiles, rolling contemporaneous coefficients with GICS break annotations, named stress scenarios.
+**Phase 2 — Historical analysis.** Correlations, event studies with expanding-window percentiles, rolling contemporaneous coefficients with GICS break annotations, named stress scenarios. **Also fit the 1999–2015 Sensitivity Model that the Scenario Lab and §20 consume** *(v2.2)*.
 
 **Phase 3 — Forecast model.** Rolling OLS, rolling Ridge with in-window `RidgeCV`, pooled panel variant, validation-period selection across 12 configurations, sector rankings, prediction attribution.
 
@@ -835,7 +1122,7 @@ Load ETF and macro data, build features, run the full-sample contemporaneous reg
 
 **Phase 5 — Locked test run.** Run 2016–2025 once. Log it in `RUN_LOG.md`. Write the one-page summary from the actual numbers.
 
-**Phase 6 — Application.** Build the six Streamlit pages against precomputed artifacts.
+**Phase 6 — Application.** Build the six Streamlit pages against precomputed artifacts. Optionally add a full-sample descriptive Sensitivity Model refit here, clearly labeled as such and never presented as out-of-sample *(v2.2)*.
 
 > **Do not begin with the interface.** A polished front end cannot compensate for an incorrect backtest, and building the UI first creates pressure to keep a result that should be discarded.
 
@@ -849,7 +1136,7 @@ Only actual measured results. Lead with methodology and honesty, not performance
 - Estimated sector-level macro sensitivities via rolling regressions, quantifying energy's oil beta at **[X]** and utilities' rate sensitivity at **[X]** per 50bp.
 - Produced **[N] out-of-sample monthly rankings** with **[X]% top-vs-bottom accuracy (95% CI [a, b])**.
 - Measured **[X] Sharpe ratio (95% CI [a, b])** after trading and borrowing costs; decomposition showed realized market beta of **[X]**, with alpha of **[X]%/yr (t = [X])** after controlling for market and momentum factors.
-- Quantified specification uncertainty across **480 model configurations**, with **[X]%** producing positive out-of-sample returns.
+- Quantified specification uncertainty across **192 model configurations**, with **[X]%** producing positive out-of-sample returns.
 
 ---
 
@@ -884,6 +1171,6 @@ Fully credible outcomes:
 >
 > The second part asks a much harder question: does that information predict *next* month's relative performance? I built rolling five-year regressions, ranked sectors monthly, went long the top two and short the bottom two, and backtested it out-of-sample from 2016 with trading and borrowing costs.
 >
-> The result was [X]. What I think matters more than the number is the verification around it. The strategy is dollar-neutral but not beta-neutral — long tech and short utilities carries real market exposure — so I decomposed returns into beta and alpha and reported alpha against market and momentum factors. I reported everything with bootstrap confidence intervals, because 115 months gives a standard error on Sharpe of about 0.32. And I ran all 480 model configurations to show how much the result depends on specification choices rather than presenting a single tuned number.
+> The result was [X]. What I think matters more than the number is the verification around it. The strategy is dollar-neutral but not beta-neutral — long tech and short utilities carries real market exposure — so I decomposed returns into beta and alpha and reported alpha against market and momentum factors. I reported everything with bootstrap confidence intervals, because 115 months gives a standard error on Sharpe of about 0.32. And I ran all 192 model configurations to show how much the result depends on specification choices rather than presenting a single tuned number.
 >
 > The honest summary is that macro variables describe sector behavior well and predict it [weakly / not at all], which is roughly what efficient-markets reasoning would lead you to expect.

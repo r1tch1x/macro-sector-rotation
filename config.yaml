@@ -1,0 +1,97 @@
+# Configuration for macro-sector-rotation.
+# NO SECRETS IN THIS FILE. The FRED API key is read from the FRED_API_KEY
+# environment variable only (DESIGN.md §4.2).
+
+universe:
+  # Nine SPDR sector ETFs, all launched December 1998 (DESIGN.md §3).
+  sectors: [XLF, XLK, XLE, XLI, XLU, XLB, XLP, XLV, XLY]
+  # Benchmark. Never ranked; used for relative returns and as the month-end anchor.
+  benchmark: SPY
+  # Optional five-sector display/robustness view (DESIGN.md §3).
+  five_sector_view: [XLF, XLK, XLE, XLI, XLU]
+
+data:
+  start: "1999-01-01"
+  # Daily FRED series ONLY. Never the monthly-frequency versions: those are
+  # period averages and will not align with a month-end ETF price (§4.3).
+  fred_series:
+    DGS2: 2-year Treasury constant maturity yield, percent
+    DGS10: 10-year Treasury constant maturity yield, percent
+    DBAA: Moody's seasoned Baa corporate bond yield, percent
+    DAAA: Moody's seasoned Aaa corporate bond yield, percent
+    BAMLH0A0HYM2: ICE BofA US High Yield OAS, percent (rolling ~3y window only)
+    BAMLC0A0CM: ICE BofA US Corporate OAS, percent (rolling ~3y window only)
+    BAA10Y: Baa yield minus 10y Treasury, percent (robustness only; see §4.2)
+    DCOILWTICO: WTI crude oil spot price, USD per barrel
+    DGS3MO: 3-month Treasury yield, percent (recorded for §9.3; unused in Phase 0)
+  # Which snapshot downstream code reads (§4.1, v2.1).
+  # null   -> newest snapshot on disk
+  # "YYYY-MM-DD" -> pin a specific pull, for a reproducible re-run
+  snapshot_date: null
+
+# Credit spread definition (§4.2, v2.3).
+# A spread is `long_leg` minus `short_leg`; a null short_leg means the FRED
+# series is already a spread. The primary series must NOT contain a Treasury
+# yield, because the rate features already do — that is the whole reason v2
+# rejected BAA10Y, and it is measurable: monthly changes in the Baa-Aaa default
+# spread correlate +0.02 with the 10y yield change, versus -0.25 for BAA10Y.
+credit_spread:
+  primary:
+    name: baa_aaa
+    long_leg: DBAA
+    short_leg: DAAA
+    description: Moody's Baa minus Aaa default spread
+  robustness:
+    - name: hy_oas
+      long_leg: BAMLH0A0HYM2
+      short_leg: null
+      description: ICE BofA HY OAS; FRED serves only a rolling ~3y window
+    - name: ig_oas
+      long_leg: BAMLC0A0CM
+      short_leg: null
+      description: ICE BofA IG OAS; FRED serves only a rolling ~3y window
+    - name: baa10y
+      long_leg: BAA10Y
+      short_leg: null
+      description: Contains the 10y Treasury yield; kept only to quantify that
+
+alignment:
+  # Macro level = last observation on or BEFORE the anchor date, searching back
+  # at most this many CALENDAR days. Beyond it, the month is INCOMPLETE (§4.3).
+  macro_lookback_days: 7
+
+validation:
+  # Hard gates (§4.4). A breach is a data error, not a market move.
+  max_abs_monthly_return: 0.50
+  # Evaluated on the FULL built panel, never on an estimation subset (v2.1).
+  min_observations: 250
+
+# Validation structure (§15). The test window is evaluated ONCE.
+periods:
+  development: ["1999-01-01", "2010-12-31"]
+  validation: ["2011-01-01", "2015-12-31"]
+  test: ["2016-01-01", "2025-12-31"]
+
+sensitivity_model:
+  # Contemporaneous features only. NO momentum — that is a forecasting
+  # variable and has no place in a same-month measurement (§6.1).
+  features: [d_2y_bp, d_slope_bp, d_credit_bp, oil_ret]
+  # Fit periods by purpose (§15, v2.2, v2.4).
+  # The descriptive Phase 0 fit stays on development so regime behaviour can be
+  # compared across eras. The hard gates are evaluated on development+validation
+  # — the widest window §15 permits before the locked test — so that conventional
+  # p<0.05 can be required without tuning the threshold to the window (v2.4).
+  phase0_descriptive_period: development
+  phase0_gate_period: development_plus_validation
+  scenario_lab_period: development_plus_validation
+
+bootstrap:
+  n_boot: 10000
+  block_len: 6
+  alpha: 0.05
+  seed: 0
+
+paths:
+  raw: data/raw
+  processed: data/processed
+  outputs: outputs

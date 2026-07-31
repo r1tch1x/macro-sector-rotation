@@ -1,6 +1,9 @@
 .env
 *.env
-data/raw/
+# Snapshots are large and machine-local, but the manifest is the audit trail
+# that makes a historical run reproducible (DESIGN.md §4.1) — keep it tracked.
+data/raw/*
+!data/raw/MANIFEST.csv
 data/processed/
 outputs/
 __pycache__/
