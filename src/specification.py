@@ -78,6 +78,7 @@ def specification_distribution(
     locked_breadth: Breadth = LOCKED_BREADTH,
     end: pd.Timestamp | str | None = None,
     allow_test_window: bool = False,
+    start: pd.Timestamp | str | None = None,
 ) -> pd.DataFrame:
     """§12's full space: 4 windows x 3 models x 4 lookbacks x 4 breadths = 192.
 
@@ -91,11 +92,19 @@ def specification_distribution(
     configuration. `long-only-2` rows are marked `dollar_neutral = False` and
     scored on a funded basis (§9.3, v2.8), which is why their Sharpe ratios are
     not directly comparable to the rest and why the column says so.
+
+    `start` bounds the **target** months, so §12's exhibit can be produced "across
+    the test period" as §12 words it rather than across every month a 36-month
+    window can reach. It is `walk_forward`'s own `start`, which bounds which
+    months are predicted and cannot change any prediction it does emit — a
+    training window is defined by the month it ends at, not by where the loop
+    began. Phase 4 leaves it `None` and gets its whole pre-test record; Phase 5
+    passes the test-window start (v2.9).
     """
     fits = {}
     for spec in specification_grid():
         fits[spec.name] = walk_forward(
-            monthly, cfg, spec, end=end, allow_test_window=allow_test_window
+            monthly, cfg, spec, start=start, end=end, allow_test_window=allow_test_window
         )
 
     common = None
@@ -373,6 +382,7 @@ def feature_ablations(
     n_boot: int | None = None,
     end: pd.Timestamp | str | None = None,
     allow_test_window: bool = False,
+    start: pd.Timestamp | str | None = None,
 ) -> pd.DataFrame:
     """§11.5: rerun the backtest with each feature removed in turn.
 
@@ -385,14 +395,20 @@ def feature_ablations(
     three to warm up — and comparing a longer record against a shorter one would
     put a calendar difference into a column labelled "effect of removing
     momentum".
+
+    `start` bounds the target months, so a Phase 5 ablation is scored on the test
+    window rather than on every month a 36-month training window can reach
+    (v2.9). Same argument as `specification_distribution`'s.
     """
-    base_walk = walk_forward(monthly, cfg, locked_spec, end=end, allow_test_window=allow_test_window)
+    base_walk = walk_forward(
+        monthly, cfg, locked_spec, start=start, end=end, allow_test_window=allow_test_window
+    )
     rows = []
 
     for feature in locked_spec.features:
         ablated_spec = locked_spec.without(feature)
         ablated_walk = walk_forward(
-            monthly, cfg, ablated_spec, end=end, allow_test_window=allow_test_window
+            monthly, cfg, ablated_spec, start=start, end=end, allow_test_window=allow_test_window
         )
 
         common = pd.DatetimeIndex(base_walk.predicted_frame().index).intersection(

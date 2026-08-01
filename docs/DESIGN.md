@@ -264,6 +264,31 @@ parameter, gate threshold, feature, period boundary, or selected configuration m
 
 ---
 
+## 2.9 Changes in v2.9, and why
+
+Amendments made during **Phase 5 (the locked test run)**. Phase 5 is the one phase that is
+*forbidden* to make an estimation decision, because every choice it could make would be made with
+the answer visible (§2.4, §15). So the list is deliberately short and entirely mechanical: two
+plumbing arguments, one output-location rule, and the limitations section the run produced. **No
+locked parameter, gate threshold, feature, period boundary, cost parameter, or selected
+configuration moved, before or after the numbers were seen.**
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §12, §11.5, §14 | `specification_distribution`, `feature_ablations` and `build_baselines` gain a **`start` argument**, passed straight through to `walk_forward`'s existing `start`. | §12 words its exhibit as "across the test period" and §11.5 as a rerun of "the full backtest", both of which mean *the window being evaluated*. Without `start`, a Phase 5 call bounded only at the top would have scored 1999–2025 and mixed the spent window with the unspent one inside a single histogram. `walk_forward`'s `start` bounds which target months are predicted and provably cannot change a prediction it does emit — a training window is defined by the month it ends at, not by where the loop began, and `tests/test_forecast_model.py` already asserts the two agree month for month. This is scoping, not estimation. |
+| 2 | §19, §21 | Phase 5 writes to **`outputs/test_window/`**, never over Phase 4's pre-test files. New script `scripts/run_phase5.py`. | §17.8 already states that the pre-test and test numbers "must never be quoted as the same number". A separate directory makes conflating them impossible rather than merely discouraged, and it leaves Phase 6 able to serve both windows side by side, which is what the §12 and §14 exhibits are for. |
+| 3 | §12.1 | **The permutation null is not re-run on the test window**, and its Phase 4 result is carried forward verbatim into the caveats artifact. | §12.1 is explicit that it is "a statement about the **procedure**, not about the strategy" — specifically about what best-of-twelve produces on the *validation months the selection was made on*. Permuting the test window would answer a question §12.1 does not ask, and would spend compute implying the test result had been null-calibrated when it had not. |
+| 4 | §13.2, §15 | The four `pending_phase5` **realized rotations are released** in the same run, per v2.6 item 3. | v2.6 deferred them to "the §15 test-window run" precisely so they would cost no *additional* look. Deferring them past this run would have forced a second disclosed look at the window to obtain data this run already had in hand. |
+| 5 | **new §17.9** | Phase 5's limitations, with the numbers it measured. | §17's premise: limitations are stated by the author, not discovered by the reader. |
+
+> **What this does not change.** §6.1 and §6.2's feature sets, §7.2's α grid, §7.3's window, §7.4's
+> grid and its selected configuration (`ridge_36`), the locked momentum lookback and breadth, §9's
+> locked cost parameters, both hard-gate thresholds, §11.2's bootstrap settings, and §15's period
+> boundaries. The test window is now **spent**; any further evaluation of 2016–2025 is a second look
+> and is logged as one.
+
+---
+
 ## 3. Universe
 
 ### Primary universe — 9 SPDR sector ETFs
@@ -1449,6 +1474,69 @@ Specific to the backtest, the cost model and the decompositions. All of these ar
   as a discovery, and none is the basis of any claim here.
 - **The factor alignment is approximate.** French's calendar months against §4.3's last-SPY-trading-
   day anchors — see v2.8 item 3. The residual mismatch is at most one session and is not corrected.
+
+### 17.9 Phase 5 limitations *(v2.9)*
+
+The locked test run, 2016-01 → 2025-12, 120 months, evaluated once. These are the out-of-sample
+numbers; every figure in §17.8 is a pre-test number and the two are not interchangeable.
+
+- **The strategy lost money out of sample, and the loss is not distinguishable from zero either.**
+  Net **−1.15%/yr**, Sharpe **−0.128 (95% CI −0.737 to +0.557)** over 120 months. §10.2's rule cuts
+  both ways: an interval this wide around a negative point estimate means the honest statement is
+  *no detectable edge*, not *a detectable disadvantage*. Hit rate is exactly **0.500 [0.408, 0.592]**
+  and mean Spearman IC is **+0.019**, positive in half the months.
+- **The gross result was already negative, so this is not a cost story.** Gross **−0.42%/yr** before
+  §9's charges; the 0.73%/yr drag deepened a loss rather than consuming a gain. This differs from
+  the pre-test window, where costs took 77% of a positive gross number. Reporting it as "costs ate
+  the edge" would be more flattering than the data supports.
+- **Three of six §14 baselines beat the model, and §14's stated bar fails in substance.** `ols`
+  (−0.007), `macro_only` (−0.104) and `equal_weight_long_only` (+0.731, funded) all outscore
+  `ridge_36` (−0.128). The model nominally clears momentum-only (−0.187) and historical-average
+  (−0.219), but from *below zero*, and by margins far inside the noise — the same technicality
+  §17.8 flagged pre-test, now with both series negative. §14's requirement is to beat momentum-only
+  "by a margin exceeding the noise", and −0.128 against −0.187 on 120 months does not.
+- **§10.1's beta warning did not bite, and this is a pre-registered miss.** `RUN_LOG.md`'s Phase 5
+  pre-registration predicted realized beta would move and possibly exit ±0.2, with the hedged
+  variant as the informative exhibit. Measured beta is **+0.099**, inside the band; hedging moved the
+  Sharpe from **−0.231 to −0.405**, i.e. the small positive beta was a mild *help* in a rising
+  market, not a disguised long position. §10.1's specific scenario — long tech, short utilities,
+  hidden market exposure — did not materialize on either window this project measured. The
+  decomposition still earned its place: it is what allows that sentence to be asserted rather than
+  assumed.
+- **Alpha is negative at every rung and significant at none.** Market only **−2.63%/yr (t = −0.79)**;
+  market + momentum **−3.75%/yr (t = −1.18)**, R² rising 0.028 → 0.211; market + momentum + size +
+  value **−3.89%/yr (t = −1.45)**. §10.3's pre-written conclusion — *if alpha vanishes once momentum
+  is included, the macro variables contribute nothing beyond the momentum signal* — holds on the
+  test window as it did pre-test, with the added detail that there was no positive alpha to vanish.
+- **§11.4's question inverts on this window: removing 2020 makes the result worse.** Sharpe −0.128
+  on all 120 months, **−0.389 excluding calendar 2020**, +0.146 excluding the five
+  largest-magnitude months. The five are **2021-02, 2022-01, 2022-10, 2016-11, 2020-11** — the
+  reflation and hiking-cycle rotations, not the COVID crash. §11.4 was written expecting 2020 to
+  dominate; on the measured data it does not, and the concentration that exists is in 2021–2022.
+- **§12's dispersion is tighter than pre-test and centred slightly negative.** Median Sharpe
+  **−0.041**, IQR **0.565**, **44.3%** of 192 configurations positive, **13.0%** with positive alpha
+  (against 27.6% pre-test). All 192 share all 120 months here, so §17.8's 71-month caveat does not
+  apply. The locked configuration sits at the **32nd percentile of its own grid** — §12's
+  interpretation rule applies verbatim, and it now applies to a distribution that mostly does not
+  make money.
+- **No ablation interval excludes zero, and two features have the wrong sign.** Removing Δ2Y
+  (+0.008) and removing momentum (+0.025) both nominally *improve* the Sharpe. Five uncorrected
+  comparisons, every interval spanning zero; nothing here is a finding in either direction.
+- **The §13.2 scenario check is the one exhibit that came out positive, and it is the weakest
+  powered.** Four of five episodes show positive rank agreement — Q4 2018 **ρ = +0.800 (p = 0.010)**,
+  COVID +0.567, taper tantrum +0.433, 2023 banking stress +0.067 — and the 2022 hiking cycle is
+  negative at **−0.167**, exactly as the 2026-07-31 `RUN_LOG.md` entry pre-registered from XLK's
+  wrong-sign Δ2Y coefficient. But nine sectors give a rank correlation a standard error near 0.35,
+  these are five uncorrected tests, and one of the five (taper tantrum) is inside the coefficients'
+  own fit window. The pattern is consistent with §0's thesis — contemporaneous sensitivity is real
+  while prediction is not — and it is **weak** evidence for it, not proof.
+- **Two sectors were structurally redefined inside the evaluated window** (§17.1): XLF lost real
+  estate 2016-09 and XLK lost Google/Meta/media 2018-09. The panel treats each ticker as one
+  continuous series across both breaks.
+- **One window, one look, and it does not generalize on its own.** 120 months of a single decade,
+  dominated by one extended bull market, one pandemic crash and one hiking cycle. §11.1's arithmetic
+  governs: the standard error on an annualized Sharpe here is ≈0.32, which is why every number above
+  carries an interval and why none of them supports a directional claim.
 
 ---
 

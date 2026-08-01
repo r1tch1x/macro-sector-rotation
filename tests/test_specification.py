@@ -288,6 +288,43 @@ def test_the_ablated_specification_is_named_distinctly(pretest_panel, cfg, piece
     assert ablations.configuration.str.contains("_minus_").all()
 
 
+def test_the_start_bound_scopes_the_ablation_without_changing_the_model(
+    pretest_panel, cfg, pieces
+):
+    """v2.9's `start` passthrough must scope months, not move an estimate.
+
+    Phase 5 needs §11.5's ablations scored on the window being evaluated rather
+    than on everything a 36-month training window can reach. `walk_forward`'s
+    `start` bounds which target months are *predicted* and provably cannot alter
+    a prediction it emits, because a training window is defined by the month it
+    ends at. This asserts that property survives the passthrough: the bounded run
+    must score exactly the months at or after `start`, and it must reproduce the
+    unbounded run's predictions on them.
+
+    The bound used here is inside 1999-2015, so this test cannot reach the locked
+    test window any more than the fixture can.
+    """
+    start = pd.Timestamp("2013-01-31")
+
+    bounded = feature_ablations(
+        pretest_panel, cfg, LOCKED_SPEC, pieces["absolute"], pieces["cost_model"],
+        pieces["risk_free"], pieces["market"], n_boot=FAST_BOOT, start=start,
+    )
+
+    unbounded_months = walk_forward(pretest_panel, cfg, LOCKED_SPEC).predicted_frame().index
+    expected = int((unbounded_months >= start).sum())
+
+    assert bounded.n_months.eq(expected).all(), (
+        f"`start` scoped the ablations to {sorted(set(bounded.n_months))} months, not {expected}."
+    )
+
+    full = walk_forward(pretest_panel, cfg, LOCKED_SPEC).predicted_frame()
+    scoped = walk_forward(pretest_panel, cfg, LOCKED_SPEC, start=start).predicted_frame()
+    assert np.allclose(full.loc[scoped.index].to_numpy(), scoped.to_numpy()), (
+        "`start` changed a prediction it emitted; it is a scoping bound, not an estimation choice."
+    )
+
+
 def test_removing_a_feature_actually_changes_the_model(pretest_panel, cfg):
     """The control: an ablation that changed nothing would report a spurious zero."""
     base = walk_forward(pretest_panel, cfg, LOCKED_SPEC).predicted_frame()

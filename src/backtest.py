@@ -285,6 +285,7 @@ def build_baselines(
     target_months: pd.DatetimeIndex,
     end: pd.Timestamp | str | None = None,
     allow_test_window: bool = False,
+    start: pd.Timestamp | str | None = None,
 ) -> dict[str, BacktestResult]:
     """§14's six baselines, all through the same engine as the model.
 
@@ -296,6 +297,11 @@ def build_baselines(
     that the table has a representative row; the full 1,000-seed distribution is
     produced separately by `random_ranking_distribution`, because §14 wants the
     null distribution and a single draw is not one.
+
+    `start` bounds the target months of the three fitted baselines, exactly as it
+    does for the model itself (v2.9). It is a speedup and a scoping convenience,
+    not a change of estimate: `align_to_common_months` would intersect to the same
+    months anyway, and `walk_forward`'s `start` cannot alter a prediction it emits.
     """
     baselines: dict[str, BacktestResult] = {}
 
@@ -312,14 +318,15 @@ def build_baselines(
 
     # 2. Macro-only — the locked model with momentum removed.
     macro_only = walk_forward(
-        monthly, cfg, locked_spec.without("momentum"), end=end, allow_test_window=allow_test_window
+        monthly, cfg, locked_spec.without("momentum"),
+        start=start, end=end, allow_test_window=allow_test_window,
     )
     add("macro_only", macro_only.predicted_frame())
 
     # 3. OLS — same features, no regularization, same window.
     unregularized = walk_forward(
         monthly, cfg, ForecastSpec(locked_spec.window, "ols", locked_spec.momentum_lookback),
-        end=end, allow_test_window=allow_test_window,
+        start=start, end=end, allow_test_window=allow_test_window,
     )
     add("ols", unregularized.predicted_frame())
 
@@ -328,6 +335,7 @@ def build_baselines(
         monthly,
         cfg,
         ForecastSpec(locked_spec.window, "historical_average", locked_spec.momentum_lookback, ()),
+        start=start,
         end=end,
         allow_test_window=allow_test_window,
     )

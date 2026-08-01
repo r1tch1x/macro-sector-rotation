@@ -111,6 +111,163 @@ claimed afterwards.
 
 ---
 
+## 2026-07-31 — Phase 5, THE locked test run (2016–2025). Pre-registration.
+
+**Commit at time of pre-registration:** `adc6c46` (working tree clean)
+**Written BEFORE `scripts/run_phase5.py` was written or run.** Results are appended below this
+block, in the same entry, after the run. The point of splitting the entry in two is that an
+expectation recorded after the fact is not an expectation (§2.4).
+
+**What will be run:** the §21 Phase 4 exhibit suite once on the locked test window, with the
+`ridge_36` configuration selected in Phase 3 by the pre-registered §7.4 procedure at the locked
+2/2 breadth — backtest, §9 costs and the `c` sweep, §14's six baselines, §10.2/§10.3 nested
+decompositions, §10.4 rolling beta, §10.5 hedged variant, §11.4 concentration (2020 rather than
+2008), §11.5 ablations, §12's 192 configurations, and §13.2's four `pending_phase5` realized
+rotations. §12.1's permutation null is **not** re-run: it is a statement about the *validation-period
+selection procedure*, not about the test window, and re-running it on 2016–2025 would answer a
+question §12.1 does not ask.
+
+**Pre-registered expectations, in full:**
+
+1. **Sharpe centered near zero, 95% CI roughly ±0.6.** §12.1 puts the selected +0.836 at the 88th
+   percentile of the best-of-twelve null (median +0.442, empirical p = 0.116, 93% of draws
+   positive), so the selection is not evidence of skill and the prior for the test window is a
+   coin flip.
+2. **Alpha indistinguishable from zero at every rung, and negative once momentum enters.** Pre-test
+   it was +0.95%/yr (t = 0.63) against the market and −0.29%/yr (t = −0.20) against market +
+   momentum, R² 0.035 → 0.306. §10.3's instruction is already triggered; the test window is expected
+   to repeat it, not to rescue it.
+3. **Costs take most of a small gross number.** Turnover ~0.765/month is structural, so ~0.6–0.7%/yr
+   of drag at the locked `c = 5bp`, with `c = 10bp` plausibly turning the net return negative.
+4. **§10.1's beta warning is expected to bite here, and did not pre-test.** Realized beta was
+   −0.097 over 1999–2015, inside the ±0.2 band. Phase 3 measured a persistent long-XLE/XLY,
+   short-XLF/XLU tilt, and 2016–2025 is where that tilt meets a sustained bull market. Realized beta
+   is expected to move and may exit ±0.2. The informative exhibit is unhedged vs hedged Sharpe: if
+   the unhedged number looks healthy and the hedged one collapses, §10.1 called it in advance.
+5. **The baselines invert.** Equal-weight long-only should be strong on a funded basis over this
+   decade. Momentum-only should be a genuinely hard bar, unlike pre-test where it was *negative*
+   (−0.219) and the model cleared §14's stated bar only on that technicality. §14's bar may fail
+   outright.
+6. **§17.1's GICS breaks are inside this window** — XLF loses real estate 2016-09, XLK loses
+   Google/Meta/media 2018-09 — so sector definitions are not constant across the evaluation.
+7. **From the 2026-07-31 Phase 2 entry, carried forward:** the 2022 hiking-cycle scenario predicts
+   XLK highest, because XLK's Δ2Y coefficient is positive on 1999–2015 (§17.3's wrong-sign era).
+   Rank agreement for that episode is expected to be poor.
+
+**Interpretation rule, fixed now.** A null or negative result is the expected outcome and is
+reported as-is. A *positive* result is **not** upgraded to a positive claim: under §12.1's null,
+noise beats the selected configuration's own selection number about one time in nine, so a positive
+test-window Sharpe is consistent with the null already measured. One look. No reselection, no
+threshold moves, no configuration changes, whatever comes out (§2.4, §15).
+
+### Results — the single §15 evaluation
+
+**Date of run:** 2026-07-31
+**Commit at time of run:** `adc6c46` (working tree dirty: `scripts/run_phase5.py` added, `start`
+passthrough added to `src/specification.py` and `src/backtest.py`; no estimation logic changed)
+**Data snapshots:** `prices_20260731.parquet`, `macro_20260731.parquet`,
+`factors_20260731.parquet` — SHA256 verified against `MANIFEST.csv`, pinned via
+`config.yaml: snapshot_date = "2026-07-31"`
+**Configuration:** `ridge_36` — 36-month rolling window, Ridge with in-window `RidgeCV`, momentum
+lookback L = 3, breadth top-2 / bottom-2, `c = 5bp`, `b = 40bp/yr`. Selected in Phase 3 by the
+pre-registered §7.4 procedure and **not reselected**.
+**Window evaluated:** 2016-01-31 → 2025-12-31, **120 months**, all seven §14 series on the same
+months with every book rebuilt and re-costed on that window. 2026 months excluded (§15).
+**Why this run happened:** first and only look, §21 Phase 5.
+**Artifacts:** `outputs/test_window/` (Phase 4's pre-test artifacts in `outputs/` are untouched).
+
+**Headline result — the locked configuration lost money out of sample.**
+
+| Metric | Value | 95% CI (stationary bootstrap, block 6, 10,000 reps) |
+|---|---|---|
+| Annualized net return | **−1.15%** | [−6.94%, +4.74%] |
+| **Annualized Sharpe (net)** | **−0.128** | **[−0.737, +0.557]** |
+| Annualized volatility | 8.96% | [7.49%, 10.31%] |
+| Hit rate | 0.500 | [0.408, 0.592] |
+| Mean monthly | −0.096% | [−0.578%, +0.395%] |
+| Median monthly | +0.016% | [−0.522%, +0.511%] |
+| Max drawdown | −40.1% | — (path statistic, no interval) |
+| Mean Spearman IC | +0.019 | — (median +0.008; positive in 50.0% of months) |
+| Turnover | 0.883 / month | — |
+
+**§14 baselines, same 120 months.** Annualized return, Sharpe [95% CI]:
+
+| Strategy | Ann. return | Sharpe | 95% CI | Basis |
+|---|---|---|---|---|
+| equal_weight_long_only | +10.83% | **+0.731** | [+0.29, +1.34] | funded |
+| ols | −0.06% | −0.007 | [−0.61, +0.62] | excess |
+| macro_only | −0.92% | −0.104 | [−0.71, +0.57] | excess |
+| **ridge_36 (locked)** | **−1.15%** | **−0.128** | **[−0.74, +0.56]** | excess |
+| momentum_only | −1.68% | −0.187 | [−0.79, +0.33] | excess |
+| historical_average | −1.87% | −0.219 | [−0.82, +0.43] | excess |
+| random_ranking (median seed) | −1.70% | −0.254 | [−0.87, +0.38] | excess |
+
+**§9 costs.** Turnover 0.883/month; trading 0.53%/yr, borrow 0.20%/yr, **total drag 0.73%/yr**.
+Gross **−0.42%/yr** → net **−1.15%/yr**. The gross number is already negative, so unlike the
+pre-test window costs did not consume a positive result — they deepened a negative one. §9.1 sweep:
+`c = 0bp` −0.62%/yr, **`c = 5bp` −1.15%/yr**, `c = 10bp` −1.68%/yr, `c = 20bp` −2.74%/yr. Collateral
+interest **excluded** from the series per §9.3: 2.26%/yr.
+
+**§10 decomposition.** Alpha is negative and statistically indistinguishable from zero at every rung:
+
+| Alpha measured against | Alpha/yr | 95% CI | t (NW, maxlags=6) | R² |
+|---|---|---|---|---|
+| Market only (SPY) | −2.63% | [−8.61%, +3.81%] | −0.79 | 0.028 |
+| Market only (FF `Mkt-RF`) | −2.32% | [−8.09%, +3.94%] | −0.72 | 0.025 |
+| Market + momentum (FF `MOM`) | −3.75% | [−9.59%, +2.32%] | −1.18 | 0.211 |
+| Market + sector-momentum proxy | −2.38% | [−8.10%, +3.89%] | −0.74 | 0.032 |
+| Market + momentum + size + value | −3.89% | [−9.05%, +1.38%] | −1.45 | 0.259 |
+
+**Realized beta +0.099**, inside §10.2's ±0.2 band — the book is market-neutral in practice.
+§10.5 hedged variant over the 84 months with a full trailing window: Sharpe **−0.231 unhedged →
+−0.405 hedged** (mean trailing beta +0.095).
+
+**§11.4 concentration.** Excluding calendar **2020** makes the result *worse*, not better:
+Sharpe −0.128 on all 120 months, **−0.389 excluding 2020**, +0.146 excluding the five
+largest-magnitude months (2021-02 −8.32%, 2022-01 −7.99%, 2022-10 +6.44%, 2016-11 −6.32%,
+2020-11 −5.93%). Median monthly +0.016% against a mean of −0.096%.
+
+**§12 specification uncertainty, 192 configurations on all 120 shared months.** Median Sharpe
+−0.041, IQR 0.565 [−0.182, +0.383], **44.3% positive Sharpe**, **13.0% positive alpha**, 12.5% with
+|t(α)| > 2. Dollar-neutral subset (144): median −0.116, 15.3% positive alpha. The locked
+configuration sits at the **32nd percentile** of its own grid.
+
+**§11.5 ablations, five uncorrected comparisons.** No interval excludes zero. Removing Δ2Y
+(+0.008) and removing momentum (+0.025) both *improve* the Sharpe slightly; removing ΔSlope
+(−0.065), ΔCredit (−0.068) and oil (−0.055) worsen it slightly. Nothing here is a discovery.
+
+**§13.2, the four withheld episodes released.** Rank agreement between predicted and realized sector
+rotation, Spearman ρ over nine sectors:
+
+| Episode | In fit window | ρ | p | Sign agreement |
+|---|---|---|---|---|
+| Taper Tantrum (2013) | yes | +0.433 | 0.244 | 0.56 |
+| Q4 2018 Selloff | no | **+0.800** | **0.010** | 0.78 |
+| COVID Crash (2020-03) | no | +0.567 | 0.112 | 0.67 |
+| 2022 Hiking Cycle | no | **−0.167** | 0.668 | 0.44 |
+| 2023 Banking Stress | no | +0.067 | 0.865 | 0.44 |
+
+**§12.1's permutation null was NOT re-run** and is carried forward from Phase 4 unchanged. It is a
+statement about the validation-period selection procedure, not about this window.
+
+### Scoring the pre-registration above, honestly
+
+| # | Pre-registered | Outcome |
+|---|---|---|
+| 1 | Sharpe near zero, CI ≈ ±0.6 | **Right.** −0.128 [−0.737, +0.557] |
+| 2 | Alpha ≈ 0, negative once momentum enters | **Right**, and stronger: negative at *every* rung |
+| 3 | Costs take most of a small gross number | **Partly wrong.** Drag was 0.73%/yr as expected, but gross was already **negative** (−0.42%/yr), so there was no positive result for costs to consume |
+| 4 | §10.1's beta warning bites; beta may exit ±0.2; hedged Sharpe collapses | **Wrong.** Realized beta **+0.099**, still inside the band. Hedging made things *worse* (−0.231 → −0.405), the opposite of a collapse-from-healthy. §10.1's disguised-long-tech scenario did not materialize on this window |
+| 5 | Baselines invert; momentum-only becomes a hard bar; §14's bar may fail | **Half right.** equal_weight_long_only is strong (+0.731) as expected. But momentum-only stayed *negative* (−0.187) and the model still nominally "beats" it — again on a technicality, and now from below zero. `historical_average` and `ols` both beat the model |
+| 6 | GICS breaks inside the window | Factual; unchanged |
+| 7 | 2022 hiking cycle rank agreement poor | **Right.** ρ = −0.167, the only negative of the five, exactly as the Phase 2 entry predicted from XLK's wrong-sign Δ2Y coefficient |
+
+**No parameter, threshold, feature, or configuration was changed as a result of this run.** The
+window is now spent (§15). Any further evaluation of 2016–2025 is a **second look** and must be
+logged here as such.
+
+---
+
 ## Scope limit on both 2026-07-30 entries
 
 The knowledge gained from these two looks is scoped to **gate design and data-source selection
