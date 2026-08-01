@@ -144,6 +144,76 @@ running anyway: without it, a reader would have had to take "market-neutral" on 
 - Reporting a **null result** with appropriate statistical uncertainty, including the parts that
   contradict what was predicted in advance, rather than a selectively chosen configuration.
 
+## Reproducing these results
+
+**A fresh clone cannot reproduce the numbers above on its own, and it will say so rather than
+quietly produce different ones.** `data/raw/` is gitignored, so a clone arrives with no price or
+macro data — only `data/raw/MANIFEST.csv`, which *is* tracked and records the SHA256, row count,
+date range and pull time of every snapshot the project has used.
+
+Every number in this README came from the snapshot pinned in `config.yaml` as
+`snapshot_date: "2026-07-31"` — the files `prices_20260731.parquet`, `macro_20260731.parquet` and
+`factors_20260731.parquet`. Downstream code never touches the network; it reads that pinned
+snapshot and verifies its SHA256 against the manifest before use.
+
+### If you have the original snapshot files
+
+Restore them to `data/raw/`. The manifest is how you confirm they are the right ones — any mismatch
+raises `SnapshotIntegrityError` on read rather than being silently accepted. Then:
+
+```bash
+pip install -r requirements.txt
+export FRED_API_KEY=...                      # read from the environment only, never config.yaml
+
+pytest                                        # 364 tests, offline, against the committed fixture
+
+python scripts/run_phase0.py                  # validation gates, §6.1 sensitivity model + hard gate
+python scripts/run_phase2.py                  # historical analysis, Scenario Lab coefficients
+python scripts/run_phase3.py                  # forecast model, §7.4 selection across 12 configs
+python scripts/run_selection_null.py          # §12.1 permutation null, 500 draws   (~16 min)
+python scripts/run_phase4.py                  # backtest + risk decomposition, pre-test  (~2 min)
+python scripts/run_phase5.py                  # THE locked test run, 2016-2025          (~5 min)
+python scripts/run_phase6.py                  # current-market + descriptive refits      (~3 min)
+
+streamlit run app.py
+```
+
+Order matters: Phase 4 reads Phase 3's selection and the permutation null, Phase 5 re-runs Phase 4's
+machinery on the locked window, and Phase 6 reads Phase 2's Scenario Lab coefficients. There is no
+`run_phase1.py` — Phase 1 hardened the pipeline and added tests rather than producing artifacts, and
+Phase 0's script writes the validation report. There is deliberately no single "regenerate
+everything" entry point: it would re-evaluate the locked test window on every invocation, which is
+exactly what §15 exists to prevent.
+
+**`run_phase5.py` touches the locked test window.** Every run of it must be recorded in
+[`RUN_LOG.md`](RUN_LOG.md) with the date and commit hash, repeat looks included (§15).
+
+### If you do not have the snapshot files
+
+`scripts/fetch_data.py` is the only module permitted to hit the network, and it **stamps each
+snapshot with today's date** — running it now writes `prices_<today>.parquet`, not
+`prices_20260731.parquet`. With `snapshot_date` still pinned to `2026-07-31`, the next phase script
+fails immediately with `config.yaml pins snapshot_date='2026-07-31' but prices_20260731.parquet is
+not present`. That failure is the intended behaviour: it is preferable to silently computing
+different numbers under the same filenames.
+
+To run the pipeline on fresh data you must re-pin `snapshot_date` to the new pull date. **The
+results will not be identical to those reported here**, for three reasons:
+
+- **Adjusted closes are revised retroactively.** Dividends and splits re-adjust the whole history,
+  so a later pull changes returns going back to 1999. This project measured the effect between two
+  consecutive pulls a day apart: at most **2.3e-06** over the pre-test window (see `config.yaml`).
+  Small, but not zero, and it compounds with distance.
+- **FRED series are revised**, and the ICE BofA spreads are served only over a rolling ~3-year
+  window, so their coverage moves with the pull date.
+- **The panel gets longer.** A later pull adds months, which changes the Current Market page and can
+  move any statistic computed over a window that extends to the panel's end.
+
+A re-pull therefore produces a *new* run of this research, not a reproduction of this one — and
+re-running `run_phase5.py` against it is a fresh look at the locked test window, to be logged as
+such. The reported numbers are reproducible only from the pinned snapshot, which is what the
+manifest exists to let you verify.
+
 ---
 
 *Full methodology: [`docs/DESIGN.md`](docs/DESIGN.md). Phase reports:
