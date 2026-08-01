@@ -374,3 +374,32 @@ def interpretation(single_factor: FactorRegression) -> dict:
             "the strategy is NOT market-neutral in practice and the hedged variant governs"
         ),
     }
+
+
+# Keys of `interpretation()` that also exist per-model on `FactorRegression.row()`.
+# Broadcasting these across the nested ladder replaces five different numbers with
+# one, which is the specific way this went wrong before v2.10.
+_COLLIDES_WITH_PER_MODEL = ("alpha_t_newey_west", "alpha_distinguishable_from_zero")
+
+
+def single_factor_summary(reading: dict) -> dict:
+    """`interpretation()` rescoped so it can be broadcast across the nested table.
+
+    `interpretation()` describes **one** regression — the market-only rung, which
+    is where §10.2's β and its neutrality rule are defined. The nested table has
+    five rows, and `.assign(**reading)` writes that one regression's numbers into
+    all of them. Two of its keys have per-model counterparts already emitted by
+    `FactorRegression.row()`, so the broadcast silently replaced §10.3's entire
+    point — *does alpha survive each rung* — with the first rung's t-statistic
+    repeated five times.
+
+    This drops those two and prefixes what remains, so every column in
+    `risk_decomposition.csv` says which regression it belongs to. §10.3's ladder
+    is the primary §11.3 metric; a column that reads as per-model and is not is
+    worse than no column.
+    """
+    return {
+        f"single_factor_{key}": value
+        for key, value in reading.items()
+        if key not in _COLLIDES_WITH_PER_MODEL
+    }

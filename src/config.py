@@ -80,13 +80,23 @@ class Config:
         Scenario Lab fit window (§15, v2.2): it spans the start of development
         through the end of validation and deliberately stops before the locked
         test window.
+
+        Also supports `full_sample`, which is §15's last table row — the optional
+        Phase 6 descriptive refit over 1999-present. It ends at the end of the
+        test window rather than at the panel's last month, because the panel runs
+        into partial-year 2026 and §15 confines that data to the Current Market
+        page. **Nothing fitted on this window is out-of-sample**, it produces no
+        strategy return, and every artifact derived from it carries
+        `fit_period = full_sample` so a reader cannot mistake it for one that is.
         """
         if name == "development_plus_validation":
             return self.periods["development"][0], self.periods["validation"][1]
+        if name == "full_sample":
+            return self.periods["development"][0], self.periods["test"][1]
         if name not in self.periods:
             raise KeyError(
                 f"Unknown period {name!r}. Known: "
-                f"{sorted(self.periods)} plus 'development_plus_validation'."
+                f"{sorted(self.periods)} plus 'development_plus_validation' and 'full_sample'."
             )
         return self.periods[name]
 

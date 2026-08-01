@@ -1,0 +1,17 @@
+# The application commits to a single light look. DESIGN.md's charts are
+# validated against one surface (#fcfcfb) rather than auto-flipped, so pinning
+# the theme is what makes the palette's contrast and colorblind-separation
+# results describe the pixels a reader actually sees.
+[theme]
+base = "light"
+backgroundColor = "#fcfcfb"
+secondaryBackgroundColor = "#f9f9f7"
+textColor = "#0b0b0b"
+primaryColor = "#2a78d6"
+font = "sans serif"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false

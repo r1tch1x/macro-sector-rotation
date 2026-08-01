@@ -471,6 +471,194 @@ def walk_forward(
     )
 
 
+@dataclass(frozen=True)
+class LiveForecast:
+    """One forward prediction, standing at the last month the panel observes.
+
+    `walk_forward` cannot produce this. Its loop runs to `len(months) - 1` and
+    requires `targetable[position + 1]`, because every row it emits carries the
+    realized return it is scored against. The month after the last observed one
+    has no return yet — that is precisely what makes it a forecast — so it needs
+    its own entry point rather than a relaxed flag on the scoring path.
+
+    Nothing here can enter a performance number. There is no realized value to
+    score against, `predictions` carries no `realized` column, and the §11.3
+    metrics are all computed from `walk_forward` output. §15's rule that "2026
+    partial-year data appears only on the Current Market page, never in reported
+    performance" is enforced by that absence rather than by convention.
+    """
+
+    asof_month: pd.Timestamp
+    target_month: pd.Timestamp
+    predictions: pd.DataFrame
+    coefficients: pd.DataFrame
+    attribution: pd.DataFrame
+    spec: ForecastSpec
+    sectors: list[str]
+    n_train: int
+    train_first_target: pd.Timestamp
+    train_last_target: pd.Timestamp
+
+
+def forecast_next_month(
+    monthly: pd.DataFrame,
+    cfg: Config,
+    spec: ForecastSpec,
+    allow_test_window: bool = False,
+) -> LiveForecast:
+    """Predict the month *after* the panel's last observation (§18.2, Page 1).
+
+    This is the deployed use of §6.2: stand at the latest month-end `t`, fit on
+    the trailing window whose newest training pair is `(X_t-1, y_t)`, and push
+    `X_t` through it to get `t+1`. Identical arithmetic to one iteration of
+    `walk_forward`'s loop — the same `_training_positions`, the same `_fit`, the
+    same §7.1 standardization — with the single difference that the target month
+    is unobserved.
+
+    The training window reaches back through the locked test window, so
+    `allow_test_window` is required for the same reason `walk_forward` requires
+    it: §15 asks for disclosure of every read of 2016-2025, and a live forecast
+    trained on a 36-month trailing window is one. It is a *training* read, not an
+    evaluation — no month is scored and no metric is produced — and Phase 6 logs
+    it in `RUN_LOG.md` on that basis.
+    """
+    _, pretest_end = cfg.period_bounds("development_plus_validation")
+    months = pd.DatetimeIndex(monthly.index)
+    asof = months[-1]
+
+    if asof > pretest_end and not allow_test_window:
+        raise ValueError(
+            f"forecast_next_month would train on months through {asof.date()}, past the "
+            f"pre-test boundary {pretest_end.date()}. Pass allow_test_window=True and log "
+            "the run in RUN_LOG.md if that is what this is (§15)."
+        )
+
+    macro, momentum, targets = build_design(monthly, cfg, spec.momentum_lookback)
+    _assert_contiguous_months(months)
+
+    sectors = list(cfg.sectors)
+    designs = {sector: _sector_design(macro, momentum, sector, spec.features) for sector in sectors}
+    target_values = targets[sectors].to_numpy(dtype=float)
+
+    conditionable = pd.Series(
+        np.all([np.isfinite(designs[s]).all(axis=1) for s in sectors], axis=0)
+        if spec.features
+        else np.ones(len(months), dtype=bool),
+        index=months,
+    )
+    targetable = targets.notna().all(axis=1)
+
+    position = len(months) - 1
+    if not conditionable.iat[position]:
+        raise ValueError(
+            f"The last panel month {asof.date()} is not conditionable: one or more of "
+            f"{list(spec.features)} is missing for at least one sector. A forecast cannot "
+            "be made from an incomplete month (§4.3, §4.4)."
+        )
+
+    train = _training_positions(position, spec, conditionable, targetable)
+    if train is None:
+        raise ValueError(
+            f"Configuration {spec.name} has no complete training window at {asof.date()}; "
+            f"it needs {spec.min_train} complete pairs."
+        )
+
+    fit = _fit(designs, target_values, sectors, train, position, spec)
+
+    # `months` is contiguous and month-end, so the target is one calendar month on.
+    target_month = (asof + pd.offsets.MonthBegin(1)) + pd.offsets.MonthEnd(0)
+
+    tag = {
+        "configuration": spec.name,
+        "model": spec.model,
+        "window": str(spec.window),
+        "momentum_lookback": spec.momentum_lookback,
+        "features": "+".join(spec.features) if spec.features else "none",
+    }
+    train_first_target, train_last_target = months[train[0] + 1], months[train[-1] + 1]
+
+    predictions = pd.DataFrame(
+        [
+            {
+                "month": target_month,
+                "asof_month": asof,
+                "sector": sector,
+                "predicted": fit.predicted[sector],
+                "n_train": len(train),
+                "train_first_target": train_first_target,
+                "train_last_target": train_last_target,
+                "ridge_alpha": fit.alphas.get(sector, np.nan),
+            }
+            for sector in sectors
+        ]
+    )
+
+    coefficient_rows: list[dict] = []
+    attribution_rows: list[dict] = []
+    for sector in sectors:
+        coefficient_rows.append(
+            {
+                "asof_month": asof,
+                "target_month": target_month,
+                "sector": sector,
+                "feature": "intercept",
+                "beta_standardized": fit.intercepts[sector],
+                "beta_raw": np.nan,
+                "feature_mean": np.nan,
+                "feature_sd": np.nan,
+            }
+        )
+        attribution_rows.append(
+            {
+                "month": target_month,
+                "asof_month": asof,
+                "sector": sector,
+                "feature": "intercept",
+                "z": 1.0,
+                "beta_standardized": fit.intercepts[sector],
+                "contribution": fit.intercepts[sector],
+            }
+        )
+        for feature in spec.features:
+            beta, sigma = fit.betas[sector][feature], fit.sigma[sector][feature]
+            coefficient_rows.append(
+                {
+                    "asof_month": asof,
+                    "target_month": target_month,
+                    "sector": sector,
+                    "feature": feature,
+                    "beta_standardized": beta,
+                    "beta_raw": beta / sigma if sigma > 0 else np.nan,
+                    "feature_mean": fit.mu[sector][feature],
+                    "feature_sd": sigma,
+                }
+            )
+            attribution_rows.append(
+                {
+                    "month": target_month,
+                    "asof_month": asof,
+                    "sector": sector,
+                    "feature": feature,
+                    "z": fit.z[sector][feature],
+                    "beta_standardized": beta,
+                    "contribution": beta * fit.z[sector][feature],
+                }
+            )
+
+    return LiveForecast(
+        asof_month=asof,
+        target_month=target_month,
+        predictions=predictions.assign(**tag),
+        coefficients=pd.DataFrame(coefficient_rows).assign(**tag),
+        attribution=pd.DataFrame(attribution_rows).assign(**tag),
+        spec=spec,
+        sectors=sectors,
+        n_train=len(train),
+        train_first_target=train_first_target,
+        train_last_target=train_last_target,
+    )
+
+
 def _training_positions(
     position: int, spec: ForecastSpec, conditionable: pd.Series, targetable: pd.Series
 ) -> list[int] | None:

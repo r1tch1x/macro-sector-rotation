@@ -277,6 +277,132 @@ seeing test-window data.
 
 ---
 
+## 2026-07-31 — Phase 6 application build: training reads of the test window, no evaluation
+
+**Commit at time of run:** `1c988ab` (working tree dirty; Phase 6 source not yet committed)
+**Data snapshots:** `prices_20260731.parquet`, `macro_20260731.parquet`, `factors_20260731.parquet`
+**Script:** `scripts/run_phase6.py`
+**Touched the test window:** yes — disclosed below.
+**Was this an evaluation of 2016–2025?** **No.** Nothing was scored, no return series was
+produced, and no metric here enters any performance claim. Phase 5 remains the single §15
+evaluation and `outputs/test_window/` was not written to.
+
+### What read 2016–2025, and why
+
+1. **The live forward forecast for the Current Market page.** Standing at 2026-07-31, the locked
+   `ridge_36` configuration was refit on its trailing 36 training pairs — targets 2023-08 through
+   2026-07 — and asked for **2026-08**. That training window necessarily spans test-window months.
+   The target month has not happened: there is no realized return, `LiveForecast` carries no
+   `realized` column, and `tests/test_app.py` asserts that absence. This is the deployed use of
+   §6.2 and it is what §15 has in mind when it says *"2026 partial-year data appears only on the
+   Current Market page, never in reported performance."*
+2. **The §21 Phase 6 full-sample descriptive refits.** The Sensitivity Model fitted on
+   `full_sample` (1999-02 → 2025-12, n = 323) and 264 rolling 60-month windows over the same span.
+   §15's table and §21 both permit this at Phase 6 and both require it to be labelled descriptive.
+   Every row carries `fit_period = full_sample` and `purpose = descriptive_phase6`. These are
+   contemporaneous regressions and produce no strategy return.
+
+### What was learned, and its scope
+
+- Six of 36 sector × feature coefficients change sign between the 1999–2015 Scenario Lab fit and
+  the full-sample fit: XLK on ΔSlope and oil, XLE on Δ2Y and ΔSlope, XLI on oil, XLY on Δ2Y. This
+  is §17.3's regime dependence, now measured across the whole feature set rather than argued from
+  XLK alone.
+- **480 rolling coefficient rows sit on windows straddling a GICS break.** In Phase 2 that count is
+  zero *by calendar* — every window ends before September 2016 — so §17.1's annotation had never
+  fired against real data before this run. It fires now.
+
+**Scope limit.** This knowledge is confined to **presentation and to §17.3's limitations text**.
+The Scenario Lab continues to serve Phase 2's 1999–2015 coefficients, and `src/scenario_lab.py`
+refuses any artifact not tagged `purpose = scenario_lab`. No feature, threshold, period boundary,
+cost parameter, or configuration was changed as a result of anything seen here.
+
+---
+
+## 2026-08-01 — Phase 5 re-run: disclosed mechanical fix to `risk_decomposition.csv`
+
+**Commit at time of run:** `1c988ab` (working tree dirty; Phase 6 source not yet committed)
+**Data snapshots:** `prices_20260731.parquet`, `macro_20260731.parquet`, `factors_20260731.parquet`
+(SHA256 verified against `MANIFEST.csv`; `config.yaml: snapshot_date` still pinned to `2026-07-31`)
+**Configuration:** `ridge_36`, 36-month trailing window, breadth 2/2, momentum lookback 3 — the
+§7.4 selection carried from Phase 3, **not reselected**.
+**Why this run happened:** to correct a **writer defect**, found during Phase 6 while wiring the
+Risk Decomposition page. Authorized explicitly by the project owner before it was run.
+
+### This is not a second look at the strategy's performance
+
+Stated plainly, because the distinction is the whole point of §15's discipline:
+
+- **No parameter, threshold, feature, window, period boundary, cost parameter, or configuration was
+  touched** — before or after this run. Nothing was tuned, reselected, or re-specified.
+- **No performance number changed.** The strategy's returns, Sharpe, hit rate, baselines, costs,
+  concentration, ablations, specification distribution and stress-scenario results are **byte-for-byte
+  identical** to the 2026-07-31 evaluation.
+- The defect was in how one table was *written to disk*, not in anything that was computed. The
+  correct values existed in memory during the original run and were printed to the console — which
+  is why §17.9, `docs/PHASE5_REPORT.md` and `README.md` have carried the right numbers all along.
+
+### The defect
+
+Both `run_phase4.py` and `run_phase5.py` wrote the §10.3 nested table as
+`.assign(**tag, **reading)`, where `reading` is `interpretation()` — a description of the
+**market-only** rung. Two of its keys collide with per-model columns emitted by
+`FactorRegression.row()`, so every row's `alpha_t_newey_west` was overwritten with the first rung's
+value. The artifact showed **five identical t-statistics of −0.791919**, and §10.3's key comparison
+— *does alpha survive each rung* — could not be read from the file at all.
+
+Fixed by `single_factor_summary` (DESIGN.md v2.10 item 4), which drops the two colliding keys and
+prefixes the four surviving summary columns with `single_factor_` so each names its own scope.
+`tests/test_risk_decomposition.py::test_the_nested_table_keeps_one_t_statistic_per_rung` fails
+against the old writer.
+
+### What changed on disk
+
+**1 of 18 files in `outputs/test_window/` differs**: `risk_decomposition.csv`. The other 17 are
+byte-identical, which is also the determinism check on the re-run.
+
+Within that file, **23 of 24 shared columns are identical** — including `alpha_monthly`,
+`alpha_annual`, both CI bounds, `r_squared`, every factor beta and every factor t-statistic. The
+single value column that changed is `alpha_t_newey_west`. Four columns were renamed with the
+`single_factor_` prefix; no data was lost.
+
+| Rung | α (annualized) | CI | t **before** | t **after** |
+|---|---|---|---|---|
+| Market only (SPY) | −2.63% | [−8.61%, +3.81%] | −0.79 | **−0.79** |
+| Market only (FF Mkt-RF) | −2.32% | [−8.09%, +3.94%] | −0.79 | **−0.72** |
+| Market + momentum | −3.75% | [−9.59%, +2.32%] | −0.79 | **−1.18** |
+| Market + sector momentum | −2.38% | [−8.10%, +3.89%] | −0.79 | **−0.74** |
+| Market + momentum + size + value | −3.89% | [−9.05%, +1.38%] | −0.79 | **−1.45** |
+
+**Alpha point estimates and confidence intervals do not change. Only the per-rung t-statistics are
+corrected.**
+
+### No stated conclusion changes
+
+Verified explicitly rather than assumed:
+
+- All five restored t-statistics **match the values already published** in §17.9,
+  `docs/PHASE5_REPORT.md` and `README.md`, to two decimal places. Those documents were written from
+  the console output, not the CSV, so nothing reported was ever wrong.
+- **Every rung remains statistically indistinguishable from zero.** Max |t| across the five is
+  **1.453**, against §10.2's threshold of 2.0. No rung becomes significant; none becomes
+  insignificant.
+- **Every alpha interval still contains zero**, unchanged.
+- `alpha_distinguishable_from_zero` is `False` on all five rows, before and after.
+- §10.3's pre-written conclusion — *if alpha vanishes once momentum is included, the macro variables
+  contribute nothing beyond the momentum signal* — is unaffected, and now legible from the artifact
+  as well as from the report: R² rises 0.028 → 0.211 as momentum enters while alpha moves from
+  −2.63% to −3.75%.
+
+### Status of the window
+
+The locked test window has now been **evaluated twice**: once on 2026-07-31 as the §15 single look,
+and once here to correct a serialization bug that changed no measured quantity. Both are disclosed.
+The strategy's performance was not re-examined, re-specified, or re-selected on either occasion, and
+§15's substantive rule — that the window is not used to make choices — holds.
+
+---
+
 ## Template for future entries
 
 ```

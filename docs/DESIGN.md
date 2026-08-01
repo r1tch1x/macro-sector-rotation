@@ -289,6 +289,42 @@ configuration moved, before or after the numbers were seen.**
 
 ---
 
+## 2.10 Changes in v2.10, and why
+
+Amendments made during **Phase 6 (the application)**. The test window is spent, so like v2.9 this
+list is deliberately confined to plumbing, presentation, and one artifact-schema correction. **No
+locked parameter, gate threshold, feature, period boundary, cost parameter, or selected
+configuration moved.** Nothing here changes a reported number, with the single exception of item 4,
+which *restores* four numbers that a writer bug had overwritten.
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §18.2 | **Page 2 loses its momentum control.** The Scenario Lab has sliders for Δ2Y, Δ10Y, ΔCredit and the oil return, and nothing else. | §18.2's page description listed "momentum controls (current / zero / custom)", which contradicts §6.1, §6.3 and CLAUDE.md — all three state that the Sensitivity Model has **no momentum term** and that the two models' inputs are never mixed. A momentum slider on this page has no coefficient to multiply against, and the only way to make it do anything is to reach for the Forecast Model's momentum beta, which is the exact error the two-model architecture exists to prevent. The narrower, thrice-stated rule wins; the §18.2 sentence was a v1 leftover and is struck. `src/scenario_lab.py` enforces it at load time by refusing any artifact carrying a feature whose name contains "mom", with a negative case in `tests/test_app.py`. |
+| 2 | §15, §19 | New composite period name **`full_sample`** (1999-01 → 2025-12), resolved by `Config.period_bounds`. | §15's own table already has the row — *"Optional full-sample descriptive refit, labeled as such \| 1999–present \| 6"* — and §21's Phase 6 already permits the refit. Only the name was missing. It ends at the end of the test window rather than at the panel's last month, because the panel runs into partial-year 2026 and §15 confines that data to the Current Market page. Every artifact fitted on it carries `fit_period = full_sample` and `purpose = descriptive_phase6`. |
+| 3 | §6.2, §18.2 | New **`forecast_next_month`** in `src/forecast_model.py`, returning a `LiveForecast` for the month after the panel's last observation. | §18.2's Page 1 asks for "Forecast Model predictions" of the current market and §15 anticipates it — *"2026 partial-year data appears only on the Current Market page"* — but `walk_forward` cannot produce one: its loop requires `targetable[position + 1]`, because every row it emits carries the realized return it is scored against, and next month has none. Identical arithmetic to one iteration of that loop; the only difference is the absent target. It requires the same `allow_test_window` opt-in, because its trailing window reaches into 2016–2025 and §15 asks for disclosure of every such read. **It is a training read, not an evaluation** — no month is scored, `LiveForecast` carries no `realized` column, and `tests/test_app.py` asserts that absence. |
+| 4 | §10.2, §10.3, §19 | **`risk_decomposition.csv`'s nested table is corrected.** New `single_factor_summary` in `src/risk_decomposition.py`; the four surviving summary columns gain a `single_factor_` prefix and the two colliding ones are dropped. | Both phase runners wrote the table as `.assign(**tag, **reading)`, where `reading` is `interpretation()` — a description of the **market-only** rung. Two of its keys have per-model counterparts on `FactorRegression.row()`, so the broadcast overwrote every row's `alpha_t_newey_west` with the first rung's value. The artifact showed five identical t-statistics and §10.3's key comparison — *does alpha survive each rung* — could not be read from it at all. Point estimates, intervals and R² were never affected, which is why it survived: only the column §10.2 calls "the number that determines whether there is a result" was wrong. §17.8 and §17.9 quote the *correct* per-model values, having taken them from the console rather than the file, so the design text needs no correction. `tests/test_risk_decomposition.py` gains a test that fails against the old writer. |
+| 5 | §19 | `scripts/run_research.py` is replaced by **`scripts/run_phase6.py`**, and the tree gains `app.py`, `app_pages/`, `src/app_data.py`, `src/scenario_lab.py`, `tests/test_app.py`, `.streamlit/config.toml` and `outputs/phase6/`. | §19 described a single "precompute everything" entry point, which the build never grew because it is actively harmful under §15: an orchestrator that re-runs every phase re-evaluates the locked test window on every invocation, turning a disciplined single look into an accidental one per run. The per-phase scripts are the honest shape, and Phase 6 gets one like every other phase. |
+
+> **What this does not change.** Every locked parameter listed in v2.9's closing note, plus every
+> number in §17.8 and §17.9. `outputs/test_window/` was not rewritten by this phase.
+
+> **The correction is complete on both windows.** Item 4 fixed the writer; Phase 4 and Phase 5
+> were each regenerated, and in both cases `risk_decomposition.csv` was the **only** file that
+> changed — which is also the determinism check on the re-runs. Within that file 23 of 24 shared
+> columns are byte-identical, including every alpha point estimate, both CI bounds, R², and every
+> factor beta and t-statistic; the single value column that moved is `alpha_t_newey_west`.
+> **No conclusion in §17.8, §17.9, `PHASE5_REPORT.md` or `README.md` changes** — those were written
+> from console output rather than from the CSV, so every restored t-statistic matches what they
+> already state, and all five rungs remain indistinguishable from zero (max |t| = 1.453 against
+> §10.2's threshold of 2.0). The Phase 5 re-run is logged in `RUN_LOG.md` as a disclosed mechanical
+> fix that touched no parameter, window, or configuration and re-examined no performance number.
+> `src/app_data.nested_t_statistics_are_flattened` is retained as a guard: it detects the symptom
+> (five nested models sharing a t-statistic to machine precision) and the Risk Decomposition page
+> suppresses the column if it ever recurs, because showing a wrong t-statistic under a caveat would
+> be worse than showing none.
+
+---
+
 ## 3. Universe
 
 ### Primary universe — 9 SPDR sector ETFs
@@ -1104,7 +1140,7 @@ strategy return, but it still respects the table above:
 | Phase 0 descriptive fit (era comparison) | 1999–2010 (development) | 0 |
 | **Phase 0 pipeline hard gate (§16.3)** | **1999–2015 (development + validation)** *(v2.4; was development only)* | **0** |
 | **Scenario Lab / §20 headline coefficients** | **1999–2015 (development + validation)** | **2** |
-| Optional full-sample descriptive refit, labeled as such | 1999–present | 6 |
+| Optional full-sample descriptive refit, labeled as such | 1999–2025, the composite period name **`full_sample`** *(v2.10)* | 6 |
 
 Fitting through 2015 uses every month §15 permits before the locked test window, so the discipline
 holds exactly, and it gives the application usable coefficients from Phase 2 rather than leaving it
@@ -1556,7 +1592,15 @@ Practically:
 
 **Page 1 — Current Market View.** Latest macro observations and sector momentum, Forecast Model predictions, ranking, long/short selection, top positive and negative drivers per sector. Clearly labeled as out-of-sample and not investment advice.
 
-**Page 2 — Scenario Lab.** Sliders for Δ2Y, Δ10Y (slope computed automatically and displayed), ΔCredit, oil return; momentum controls (current / zero / custom). Named stress presets from §13.2. **Uses the Sensitivity Model**, with a persistent banner stating so and linking to the explanation in §6.3. Shows updated sensitivities, ranking, feature-contribution charts, and difference from baseline.
+**Page 2 — Scenario Lab.** Sliders for Δ2Y, Δ10Y (slope computed automatically and displayed), ΔCredit, oil return. Named stress presets from §13.2. **Uses the Sensitivity Model**, with a persistent banner stating so and linking to the explanation in §6.3. Shows updated sensitivities, ranking, feature-contribution charts, and difference from baseline.
+
+> **No momentum control** *(v2.10)*. This page listed "momentum controls (current / zero / custom)"
+> through v2.9, which contradicts §6.1, §6.3 and CLAUDE.md: the Sensitivity Model is
+> contemporaneous and **has no momentum term**. There is no coefficient for such a slider to
+> multiply against, and the only way to make one do anything is to reach for the Forecast Model's
+> momentum beta — the exact mixing the two-model architecture exists to prevent. Enforced at load
+> time: `src/scenario_lab.py` refuses any artifact carrying a feature whose name contains "mom",
+> and refuses any not tagged `purpose = scenario_lab`.
 
 **Page 3 — Backtest.** Cumulative return, monthly returns, drawdown, long/short selections over time, turnover, cost drag decomposition, comparison against all baselines from §14, with-and-without-2020 toggle, five largest contributing months annotated.
 
@@ -1588,7 +1632,14 @@ macro-sector-rotation/
 ├── requirements.txt
 ├── pytest.ini                     # Registers the `network` marker, deselected by default
 ├── config.yaml                    # No secrets
-├── app.py
+├── app.py                         # Streamlit entry point (v2.10)
+├── app_pages/                     # The six §18.2 pages; NOT `pages/`, which
+│   │                              # would trigger Streamlit's own navigation
+│   ├── theme.py                   # Validated palette + figure helpers
+│   ├── components.py              # Model banner, window selector, caveat block
+│   └── page1_…page6_*.py
+├── .streamlit/
+│   └── config.toml                # Pins the light theme the palette validates against
 ├── data/
 │   ├── raw/                       # Immutable dated snapshots (gitignored)
 │   │   └── MANIFEST.csv           # Tracked: filename, SHA256, rows, range, pull time
@@ -1607,7 +1658,8 @@ macro-sector-rotation/
 │   ├── run_phase3.py              # Forecast model grid + §7.4 selection (v2.7)
 │   ├── run_phase4.py              # Backtest, costs, risk decomposition (v2.8)
 │   ├── run_selection_null.py      # §12.1 permutation null, ~16 min (v2.8)
-│   └── run_research.py            # Precomputes everything in outputs/
+│   ├── run_phase5.py              # THE locked test run, 2016-2025 (v2.9)
+│   └── run_phase6.py              # Current-market + descriptive refits (v2.10)
 ├── src/
 │   ├── config.py                  # Config load; FRED key from env only
 │   ├── data_loader.py             # Snapshots incl. FF factors (v2.5, v2.8)
@@ -1626,6 +1678,8 @@ macro-sector-rotation/
 │   ├── attribution.py
 │   ├── risk_decomposition.py      # §10 beta/alpha, hedged variant (v2.8)
 │   ├── specification.py           # §12, §12.1, §11.5 exhibits (v2.8)
+│   ├── scenario_lab.py            # §18.1's single forward pass (v2.10)
+│   ├── app_data.py                # Cached artifact loaders, app only (v2.10)
 │   └── metrics.py                 # Includes bootstrap_ci
 ├── tests/
 │   ├── fixtures/
@@ -1644,7 +1698,8 @@ macro-sector-rotation/
 │   ├── test_costs.py               # §9, §16.2 item 4 (v2.8)
 │   ├── test_backtest.py            # Engine, §14 baselines (v2.8)
 │   ├── test_risk_decomposition.py  # §10, §16.1 item 8 (v2.8)
-│   └── test_specification.py       # §12, §12.1, §11.5 (v2.8)
+│   ├── test_specification.py       # §12, §12.1, §11.5 (v2.8)
+│   └── test_app.py                 # §18.1 separation, §6.1 guards (v2.10)
 └── outputs/
     ├── predictions.csv                     # Phase 3: locked config, walk-forward
     ├── forecast_rankings.csv               # §8 ranks, predicted vs realized (v2.7)
@@ -1677,6 +1732,15 @@ macro-sector-rotation/
     ├── hedged_variant.csv                  # §10.5 (v2.8)
     ├── locked_configuration_caveats.csv    # v2.8 item 8
     ├── performance_summary.csv
+    ├── test_window/                        # Phase 5, the locked run (v2.9)
+    ├── phase6/                             # Phase 6, app-only artifacts (v2.10)
+    │   ├── current_market.csv              # §18.2 Page 1, incl. 2026 (§15)
+    │   ├── current_momentum.csv
+    │   ├── current_predictions.csv         # Live forward ranking; no `realized`
+    │   ├── current_attribution.csv         # §18.3, Forecast Model
+    │   ├── sensitivity_full_sample.csv     # §21 descriptive refit, labeled
+    │   ├── rolling_sensitivity_full.csv    # Where §17.1's flag finally fires
+    │   └── phase6_provenance.json
     └── figures/
 ```
 

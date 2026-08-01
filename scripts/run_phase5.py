@@ -79,6 +79,7 @@ from src.risk_decomposition import (
     interpretation,
     load_factors,
     nested_decompositions,
+    single_factor_summary,
     rolling_beta_frame,
     sector_momentum_factor,
 )
@@ -511,7 +512,9 @@ def _write_outputs(
     returns.assign(**tag).to_csv(out / "portfolio_returns.csv")
 
     costs.assign(**tag).to_csv(out / "cost_summary.csv", index=False)
-    pd.DataFrame([fit.row() for fit in regressions]).assign(**tag, **reading).to_csv(
+    pd.DataFrame([fit.row() for fit in regressions]).assign(
+        **tag, **single_factor_summary(reading)
+    ).to_csv(
         out / "risk_decomposition.csv", index=False
     )
     rolling.assign(**tag).to_csv(out / "rolling_beta.csv")

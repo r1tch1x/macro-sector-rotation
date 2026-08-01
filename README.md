@@ -31,10 +31,18 @@ A research platform covering nine U.S. sector ETFs from 1999 to 2025:
 - A **backtest** buying the two highest-ranked sectors and shorting the two lowest, rebalanced
   monthly, charged trading cost (5bp per unit of turnover) and stock-borrow cost (40bp/yr on the
   short leg).
-- **325 automated tests**, including permutation, scrambled-alignment and zero-signal checks
+- **364 automated tests**, including permutation, scrambled-alignment and zero-signal checks
   designed to make the pipeline fail if it were silently leaking information.
 
-A **web application** serving all of this is the next and final phase; it is not built yet.
+A **web application** serving all of this, in six pages: the current market view, an interactive
+scenario tool, the backtest, model diagnostics, the risk decomposition, and the methodology
+including every limitation below. It reads precomputed results only and never re-runs a model on a
+click.
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
 
 ## Question 1: How sensitive are sectors? — Clear results
 
@@ -140,6 +148,6 @@ running anyway: without it, a reader would have had to take "market-neutral" on 
 
 *Full methodology: [`docs/DESIGN.md`](docs/DESIGN.md). Phase reports:
 [Phase 0](docs/PHASE0_REPORT.md) · [1](docs/PHASE1_REPORT.md) · [2](docs/PHASE2_REPORT.md) ·
-[3](docs/PHASE3_REPORT.md) · [4](docs/PHASE4_REPORT.md) · [5](docs/PHASE5_REPORT.md). Known
+[3](docs/PHASE3_REPORT.md) · [4](docs/PHASE4_REPORT.md) · [5](docs/PHASE5_REPORT.md) · [6](docs/PHASE6_REPORT.md). Known
 limitations: DESIGN.md §17, including §17.9 for this test run. Every look at the locked test window,
 including the diagnostic ones, is recorded in [`RUN_LOG.md`](RUN_LOG.md).*

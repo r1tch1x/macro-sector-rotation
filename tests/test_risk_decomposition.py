@@ -28,6 +28,7 @@ from src.risk_decomposition import (
     hedged_variant,
     interpretation,
     rolling_beta_frame,
+    single_factor_summary,
     trailing_beta,
 )
 
@@ -268,3 +269,42 @@ def test_a_regression_with_too_few_months_is_refused(cfg):
 
     with pytest.raises(ValueError, match="cannot support"):
         factor_regression(strategy, factors, cfg, "too-small", n_boot=FAST_BOOT)
+
+
+def test_the_nested_table_keeps_one_t_statistic_per_rung(synthetic, cfg):
+    """§10.3's ladder must not be flattened by the §10.2 summary (v2.10).
+
+    `interpretation()` describes the market-only rung. Broadcasting it across the
+    nested table with `.assign(**reading)` overwrote every row's own
+    `alpha_t_newey_west` with that one number, so the artifact showed five
+    identical t-statistics and §10.3's key comparison — does alpha survive each
+    rung — could not be read from it at all. The point estimates were untouched,
+    which is why it survived: only the column §10.2 calls "the number that
+    determines whether there is a result" was wrong.
+
+    The fix is `single_factor_summary`, which drops the two colliding keys and
+    scopes the rest. This test fails against the old writer.
+    """
+    strategy, market = synthetic
+    rng = np.random.default_rng(77)
+    momentum = pd.Series(rng.normal(0.006, 0.03, len(strategy)), index=strategy.index, name="mom")
+
+    rungs = [
+        factor_regression(strategy, market.to_frame(), cfg, "market", n_boot=FAST_BOOT),
+        factor_regression(
+            strategy, pd.concat([market, momentum], axis=1), cfg, "market+mom", n_boot=FAST_BOOT
+        ),
+    ]
+    reading = interpretation(rungs[0])
+    table = pd.DataFrame([rung.row() for rung in rungs]).assign(**single_factor_summary(reading))
+
+    per_model = [rung.alpha_t_newey_west for rung in rungs]
+    assert per_model[0] != pytest.approx(per_model[1]), "fixture must have distinct rungs"
+    assert table.alpha_t_newey_west.tolist() == pytest.approx(per_model)
+
+    # The single-factor reading survives, scoped so its scope is legible.
+    assert "single_factor_alpha_statement" in table.columns
+    assert table.single_factor_realized_beta.nunique() == 1
+
+    # And it can no longer collide with a per-model column.
+    assert not set(single_factor_summary(reading)) & set(rungs[0].row())
