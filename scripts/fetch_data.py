@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from src.config import load_config
 from src.data_loader import (
+    fetch_factors,
     fetch_macro,
     fetch_prices,
     load_snapshot,
@@ -57,6 +58,11 @@ def main() -> int:
         observed = macro[column].dropna()
         span = f"{observed.index.min().date()} to {observed.index.max().date()}"
         print(f"  {column:16s} {len(observed):>6d}   {span}")
+
+    # §10.3's Fama-French factors. A separate snapshot kind so it inherits the
+    # same immutability, manifest and SHA256-on-read guarantees as everything
+    # else (§4.1) rather than being a loose CSV nobody can attribute to a pull.
+    _pull("factors", fetch_factors, cfg, "Fama-French factors + momentum (Ken French library)")
 
     print(f"\nManifest updated: {cfg.raw_dir / 'MANIFEST.csv'}")
     return 0

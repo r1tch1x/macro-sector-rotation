@@ -60,6 +60,7 @@ class Config:
     scenario_lab_period: str
 
     bootstrap: dict[str, float | int]
+    costs: dict
 
     raw_dir: Path
     processed_dir: Path
@@ -126,6 +127,7 @@ def load_config(path: str | Path = DEFAULT_CONFIG_PATH) -> Config:
         phase0_gate_period=raw["sensitivity_model"]["phase0_gate_period"],
         scenario_lab_period=raw["sensitivity_model"]["scenario_lab_period"],
         bootstrap=dict(raw["bootstrap"]),
+        costs=dict(raw["costs"]),
         raw_dir=REPO_ROOT / paths["raw"],
         processed_dir=REPO_ROOT / paths["processed"],
         outputs_dir=REPO_ROOT / paths["outputs"],

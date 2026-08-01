@@ -114,6 +114,75 @@ def fetch_macro(cfg: Config) -> pd.DataFrame:
     return macro
 
 
+FRENCH_BASE_URL = "https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/"
+FRENCH_FILES = {
+    "F-F_Research_Data_Factors_CSV.zip": ["mkt_rf", "smb", "hml", "rf"],
+    "F-F_Momentum_Factor_CSV.zip": ["mom"],
+}
+
+
+def fetch_factors(cfg: Config) -> pd.DataFrame:
+    """Download the Fama-French research factors plus momentum (§10.3).
+
+    §10.3 names the Ken French data library and offers a constructed proxy only
+    "if unavailable offline". It is available, so the real factors are used and
+    the fallback is not needed — though a panel-derived sector-momentum proxy is
+    still reported beside them by `risk_decomposition`, because the strategy's own
+    momentum feature is *relative sector* momentum while French's MOM is
+    cross-sectional single-stock momentum. They are different controls and both
+    are worth seeing.
+
+    Returned **monthly**, in decimals, indexed by calendar month-end. Note the
+    one approximation this carries (v2.8): French's months are calendar months
+    and this project's are anchored on the last SPY trading day (§4.3). For
+    monthly equity returns the two coincide — CRSP monthly returns run
+    last-trading-day to last-trading-day — so the alignment is treated as exact
+    and recorded as an approximation rather than asserted.
+    """
+    import io
+    import re
+    import urllib.request
+    import zipfile
+
+    frames = []
+    for filename, columns in FRENCH_FILES.items():
+        with urllib.request.urlopen(FRENCH_BASE_URL + filename, timeout=60) as response:
+            payload = response.read()
+
+        archive = zipfile.ZipFile(io.BytesIO(payload))
+        text = archive.read(archive.namelist()[0]).decode("latin-1")
+
+        # The files carry a prose header, then monthly rows keyed YYYYMM, then an
+        # annual section keyed YYYY. Matching the six-digit key takes the monthly
+        # block and nothing else, without depending on the header's line count.
+        rows = []
+        for line in text.splitlines():
+            match = re.match(r"^\s*((?:19|20)\d{4})\s*,(.*)$", line)
+            if not match:
+                continue
+            values = [float(v) for v in match.group(2).split(",")]
+            rows.append([match.group(1), *values])
+
+        if not rows:
+            raise RuntimeError(f"No monthly rows parsed from {filename}; the layout has changed.")
+
+        frame = pd.DataFrame(rows, columns=["month", *columns])
+        frame.index = pd.to_datetime(frame.pop("month"), format="%Y%m") + pd.offsets.MonthEnd(0)
+        frames.append(frame)
+
+    factors = pd.concat(frames, axis=1).sort_index()
+
+    # French publishes percent; this project works in decimals (CLAUDE.md).
+    factors = factors / 100.0
+    factors = factors.loc[pd.Timestamp(cfg.start) - pd.offsets.MonthEnd(1) :]
+    factors.index.name = "date"
+
+    missing = factors.isna().sum()
+    if missing.any():
+        raise RuntimeError(f"Gaps in the French factor series: {missing[missing > 0].to_dict()}")
+    return factors
+
+
 def _assert_not_monthly(macro: pd.DataFrame) -> None:
     """Fail if a series looks like FRED's monthly-average frequency (§4.3).
 

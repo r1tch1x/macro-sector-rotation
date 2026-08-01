@@ -157,6 +157,75 @@ def correlation_flat(matrix: np.ndarray) -> np.ndarray:
     return np.corrcoef(matrix, rowvar=False).ravel()
 
 
+# §11.3's headline return statistics, in the order `performance_statistics`
+# emits them. Bootstrapped jointly so the reported Sharpe and the reported hit
+# rate describe the same resampled months.
+PERFORMANCE_STATISTICS = (
+    "mean_monthly",
+    "median_monthly",
+    "ann_return",
+    "ann_vol",
+    "ann_sharpe",
+    "hit_rate",
+)
+
+MONTHS_PER_YEAR = 12
+
+
+def performance_statistics(matrix: np.ndarray) -> np.ndarray:
+    """`stat_fn` for a single return column: the six statistics of §11.3.
+
+    The Sharpe ratio is `mean / sd * sqrt(12)` with **no risk-free subtraction**,
+    because every series reaching here is already on an excess basis — either
+    natively, for a dollar-neutral book (§9.3), or because `costs.excess_return`
+    converted a funded one (v2.8). Subtracting again here is the double-count
+    §9.3 warns about, and the conversion is done once, upstream, where the
+    `return_basis` is known.
+
+    `ann_return` is arithmetic (`mean * 12`) so that it is the numerator of the
+    reported Sharpe. The geometric figure is a path statistic and lives in
+    `path_statistics`, which is not bootstrapped.
+    """
+    returns = matrix[:, 0]
+    deviation = returns.std(ddof=1)
+    return np.array(
+        [
+            returns.mean(),
+            np.median(returns),
+            returns.mean() * MONTHS_PER_YEAR,
+            deviation * np.sqrt(MONTHS_PER_YEAR),
+            returns.mean() / deviation * np.sqrt(MONTHS_PER_YEAR) if deviation > 0 else np.nan,
+            float(np.mean(returns > 0)),
+        ]
+    )
+
+
+def path_statistics(returns: pd.Series) -> dict[str, float]:
+    """Statistics that depend on the *order* of months, reported without intervals.
+
+    Maximum drawdown, the worst and best months, and the compounded growth rate
+    are all path- or order-dependent. §11.2's stationary bootstrap resamples
+    blocks of months, which deliberately scrambles the path — so a bootstrap
+    interval on a drawdown would be an interval on a quantity the resampling
+    destroyed. §20's own results table marks maximum drawdown's interval as "—"
+    for this reason, and the same logic covers the rest.
+
+    Reported as point estimates, labelled as such wherever they appear.
+    """
+    values = returns.to_numpy(dtype=float)
+    wealth = np.cumprod(1.0 + values)
+    drawdown = wealth / np.maximum.accumulate(wealth) - 1.0
+
+    periods = len(values) / MONTHS_PER_YEAR
+    return {
+        "max_drawdown": float(drawdown.min()) if len(values) else np.nan,
+        "worst_month": float(values.min()) if len(values) else np.nan,
+        "best_month": float(values.max()) if len(values) else np.nan,
+        "cagr": float(wealth[-1] ** (1.0 / periods) - 1.0) if len(values) and periods > 0 else np.nan,
+        "n_months": int(len(values)),
+    }
+
+
 def mean_median_share_positive(matrix: np.ndarray) -> np.ndarray:
     """Column-wise mean, median, and share-positive, concatenated in that order.
 

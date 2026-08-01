@@ -8,22 +8,31 @@ costs, rolling hedge betas — and are declared below as skips naming the phase
 that unblocks them, so the obligation is visible in the test output rather than
 remembered.
 
-    §16.1 item                                    status at Phase 2
+    §16.1 item                                    status at Phase 4
     1  future perturbation                        LIVE (panel, sensitivity fit,
-                                                   rolling fit, event labels)
-       ... its prediction/weight clause           pending Phase 3/4
-    2  training-window standardization only       LIVE (fit-window mu/sigma)
-    3  training window precedes predicted month   LIVE as period isolation, and
-                                                   as event t scored on t+1
-    4  weights fixed before realized returns      pending Phase 4
-    5  costs charged whenever weights change      pending Phase 4
+                                                   rolling fit, event labels,
+                                                   walk-forward predictions,
+                                                   portfolio weights)
+    2  training-window standardization only       LIVE (fit-window mu/sigma, and
+                                                   the rolling standardizer)
+    3  training window precedes predicted month   LIVE (t -> t+1 walk-forward),
+                                                   plus period isolation and
+                                                   event t scored on t+1
+    4  weights fixed before realized returns      LIVE (ranking-implied and
+                                                   carried portfolio weights)
+    5  costs charged whenever weights change      LIVE (turnover, both directions)
     6  missing month-ends handled per §4.3        LIVE
     7  momentum at t uses returns through t       LIVE
-    8  rolling hedge beta uses trailing data      pending Phase 4
+    8  rolling hedge beta uses trailing data      LIVE (tests/
+                                                   test_risk_decomposition.py)
 
-CLAUDE.md requires new estimation code to ship with a test in this file, so the
-pending three are removed by the phase that writes the code they describe, not
-by a later cleanup pass.
+**All eight are asserted as of Phase 4.** CLAUDE.md requires new estimation code
+to ship with a test in this file, and the pending items were removed by the
+phases that wrote the code they describe rather than by a later cleanup pass.
+Items 5 and 8 have their behavioural home in `test_backtest.py` and
+`test_risk_decomposition.py`; what is stated here is the leak-freedom and the
+status table itself, which `test_every_section_16_1_item_is_accounted_for`
+asserts is complete.
 
 Phase 2 added three estimators, and each one is a fresh way to leak. A rolling
 window can read past its own edges; an expanding percentile can rank a month
@@ -32,6 +41,21 @@ return from beyond the period boundary — which here means from inside the lock
 test window (§15). All three appear below. Their behavioural coverage lives in
 `test_historical_analysis.py`, `test_event_study.py` and
 `test_stress_scenarios.py`; what is asserted here is only the leak-freedom.
+
+Phase 3 adds the estimator §16.1 was written for. The Forecast Model is the only
+thing in this project that predicts, so items 1, 2 and 3 finally have the subject
+they describe — and it is the subject where a leak would be most rewarding and
+least visible, because a walk-forward that trains on `(X_t, y_t+1)` instead of
+`(X_t-1, y_t)` differs by one index and produces a backtest that looks excellent
+and is worthless (§1). Behavioural coverage is in `test_forecast_model.py`; what
+is here is leak-freedom.
+
+Phase 4 closes the last three. A carried portfolio weight can depend on the
+return it is about to earn; a cost can fail to be charged when a book turns over;
+and a hedge ratio can be sized using the very month it hedges — the last being
+the most tempting, because §10.5's hedged-versus-unhedged comparison is one of
+the project's headline exhibits and a look-ahead hedge would make it look better
+than any achievable one.
 """
 
 from __future__ import annotations
@@ -50,7 +74,23 @@ from src.features import (
     build_panel,
     momentum_column,
 )
+from src.forecast_model import (
+    FORECAST_FEATURES,
+    MACRO_FEATURES,
+    ForecastSpec,
+    configuration_grid,
+    walk_forward,
+)
+from src.backtest import (
+    absolute_return_frame,
+    backtest_predictions,
+    risk_free_series,
+)
+from src.costs import CostModel
 from src.historical_analysis import rolling_sensitivity
+from src.portfolio import LOCKED_BREADTH
+from src.ranking import rank_predictions, select_breadth
+from src.risk_decomposition import trailing_beta
 from src.sensitivity_model import fit_sensitivity
 from src.stress_scenarios import STRESS_SCENARIOS, realized_rotation
 
@@ -164,14 +204,126 @@ def test_future_data_cannot_change_fitted_sensitivity_coefficients(pretest_panel
     assert baseline.n_obs == perturbed.n_obs
 
 
-@pytest.mark.skip(reason=PENDING_PHASE_3 + "; §16.1 item 1 (prediction clause)")
-def test_future_data_cannot_change_any_earlier_prediction():
-    """Perturb prices after T; every forecast-model prediction before T is identical."""
+def test_future_data_cannot_change_any_earlier_prediction(pretest_panel, cfg):
+    """§16.1 item 1 on the Forecast Model — the form §16.1 was actually written for.
+
+    Rewrite every panel value after a cutoff and refit the whole walk-forward.
+    Every prediction for a target month at or before the cutoff must be
+    bit-identical, because each was produced from a training window and a
+    conditioning month that both lie strictly before it.
+
+    Run for all three models: the pooled variant has its own way to leak that the
+    per-sector ones do not, since it pools across sectors and demeans within
+    months, and a demeaning that reached across the window edge would be
+    invisible in any single sector's coefficients.
+    """
+    cutoff = pd.Timestamp("2010-06-30")
+
+    for model in ("ols", "ridge", "pooled_ridge"):
+        spec = ForecastSpec(60, model)
+        baseline = walk_forward(pretest_panel, cfg, spec).predictions
+
+        tampered = pretest_panel.copy()
+        numeric = tampered.select_dtypes(include=[np.number]).columns
+        tampered.loc[tampered.index > cutoff, numeric] *= -6.1
+        perturbed = walk_forward(tampered, cfg, spec).predictions
+
+        def before(frame):
+            return (
+                frame[frame.month <= cutoff]
+                .sort_values(["month", "sector"])
+                .reset_index(drop=True)["predicted"]
+            )
+
+        pd.testing.assert_series_equal(
+            before(baseline), before(perturbed), obj=f"{model} predictions through {cutoff.date()}"
+        )
+
+        # The perturbation must bite after the cutoff, or this proves nothing.
+        after = perturbed[perturbed.month > cutoff].predicted.to_numpy()
+        assert not np.allclose(after, baseline[baseline.month > cutoff].predicted.to_numpy())
 
 
-@pytest.mark.skip(reason=PENDING_PHASE_4_PORTFOLIO + "; §16.1 item 1 (weight clause)")
-def test_future_data_cannot_change_any_earlier_portfolio_weight():
-    """Perturb prices after T; every portfolio weight before T is identical."""
+def test_a_prediction_never_sees_the_return_it_is_predicting(pretest_panel, cfg):
+    """The one-index error that §16.1 item 3 exists to catch, stated directly.
+
+    Training on `(X_t, y_t+1)` rather than `(X_t-1, y_t)` differs by a single
+    index and would make month `t+1`'s own return part of the fit that predicts
+    it. So: rewrite the *targets only*, from a cutoff month onward. Every
+    prediction for those months must be unchanged — only `realized`, which is
+    scoring data and never enters a fit, may move.
+    """
+    cutoff = pd.Timestamp("2010-06-30")
+    spec = ForecastSpec(60, "ols")
+    baseline = walk_forward(pretest_panel, cfg, spec).predictions
+
+    tampered = pretest_panel.copy()
+    targets = [f"rrel_{s}" for s in cfg.sectors]
+    tampered.loc[tampered.index >= cutoff, targets] += 0.5
+    perturbed = walk_forward(tampered, cfg, spec).predictions
+
+    changed = perturbed[perturbed.month == cutoff]
+    unchanged = baseline[baseline.month == cutoff]
+
+    np.testing.assert_allclose(
+        changed.predicted.to_numpy(), unchanged.predicted.to_numpy(), rtol=1e-12
+    )
+    # And the tampering did land: the realized column moved by the full amount.
+    np.testing.assert_allclose(
+        changed.realized.to_numpy() - unchanged.realized.to_numpy(), 0.5, rtol=1e-9
+    )
+
+
+def test_the_training_window_ends_before_the_month_being_predicted(pretest_panel, cfg):
+    """§16.1 item 3 as a property of every row the walk-forward emits.
+
+    The newest training pair is conditioned on `t-1` and scored on `t`, so its
+    latest observed month is the as-of month — strictly earlier than the target.
+    """
+    for spec in configuration_grid():
+        predictions = walk_forward(pretest_panel, cfg, spec).predictions
+        assert (predictions.train_last_target == predictions.asof_month).all()
+        assert (predictions.train_last_target < predictions.month).all()
+        assert (predictions.train_first_target <= predictions.train_last_target).all()
+
+
+def test_future_data_cannot_change_any_earlier_portfolio_weight(pretest_panel, cfg):
+    """§16.1 item 1's weight clause, now that weights exist.
+
+    Rewrite every panel value after a cutoff, re-run the whole chain — walk
+    forward, rank, size, cost — and every weight the book held at or before the
+    cutoff must be bit-identical. This is the end-to-end version of the
+    prediction test above: it covers the ranking and sizing steps that sit
+    between a prediction and a position.
+    """
+    cutoff = pd.Timestamp("2010-06-30")
+    cost_model = CostModel.from_config(cfg)
+    absolute = absolute_return_frame(pretest_panel, cfg)
+    risk_free = risk_free_series(pretest_panel, cfg)
+
+    def book(panel):
+        walk = walk_forward(panel, cfg, ForecastSpec(36, "ridge"))
+        return backtest_predictions(
+            walk.predicted_frame(), absolute_return_frame(panel, cfg), cost_model,
+            risk_free_series(panel, cfg), "locked", LOCKED_BREADTH,
+        )
+
+    baseline = book(pretest_panel)
+
+    tampered = pretest_panel.copy()
+    numeric = tampered.select_dtypes(include=[np.number]).columns
+    tampered.loc[tampered.index > cutoff, numeric] *= -6.1
+    perturbed = book(tampered)
+
+    pd.testing.assert_frame_equal(
+        baseline.weights.loc[:cutoff], perturbed.weights.loc[:cutoff]
+    )
+    # Turnover and the trading cost are functions of the weights, so they must
+    # hold still too — up to and including the cutoff month itself.
+    pd.testing.assert_series_equal(
+        baseline.monthly.loc[:cutoff, "turnover"], perturbed.monthly.loc[:cutoff, "turnover"]
+    )
+    assert not baseline.weights.loc[cutoff:].equals(perturbed.weights.loc[cutoff:])
 
 
 # --------------------------------------------------------------------------
@@ -200,6 +352,65 @@ def test_standardization_uses_fit_window_moments_only(pretest_panel, cfg):
 
     # And the two are genuinely different, so the assertion above has teeth.
     assert full["d_2y_bp"].std(ddof=1) != pytest.approx(window["d_2y_bp"].std(ddof=1))
+
+
+def test_the_rolling_standardizer_uses_each_training_window_alone(pretest_panel, cfg):
+    """§16.1 item 2's Phase 3 case, which §16.1's own status table asked for.
+
+    The Forecast Model standardizes inside every one of ~140 training windows,
+    and the prediction point is standardized with the *training* moments while
+    never being part of them. Full-sample moments here would be the classic leak:
+    the coefficients would still look sensible and every prediction would carry a
+    little of the future's dispersion.
+    """
+    spec = ForecastSpec(60, "ols")
+    walk = walk_forward(pretest_panel, cfg, spec)
+    stored = walk.coefficients[walk.coefficients.feature != "intercept"]
+
+    months = pd.DatetimeIndex(pretest_panel.index)
+    row = stored.iloc[len(stored) // 2]
+    position = months.get_loc(row.asof_month)
+
+    # The training window's conditioning months: the 60 ending at `asof - 1`.
+    window = pretest_panel.iloc[position - spec.window : position]
+
+    if row.feature in MACRO_FEATURES:
+        column = window[row.feature]
+    else:
+        column = window[momentum_column(row.sector, MOMENTUM_LOCKED_LOOKBACK)]
+
+    assert row.feature_mean == pytest.approx(column.mean())
+    assert row.feature_sd == pytest.approx(column.std(ddof=1))
+
+    # The window's moments are genuinely not the panel's, so this has teeth.
+    assert row.feature_sd != pytest.approx(pretest_panel[row.feature].std(ddof=1)) or (
+        row.feature not in MACRO_FEATURES
+    )
+
+
+def test_a_windows_moments_ignore_every_month_outside_it(pretest_panel, cfg):
+    """Rewriting months outside a training window must not move its (mu, sigma).
+
+    The blunt version of the test above, and the one that would catch a
+    standardizer computed once over the whole panel and reused.
+    """
+    spec = ForecastSpec(60, "ols")
+    baseline = walk_forward(pretest_panel, cfg, spec).coefficients
+    target_month = pd.Timestamp("2008-06-30")
+
+    tampered = pretest_panel.copy()
+    numeric = tampered.select_dtypes(include=[np.number]).columns
+    outside = (tampered.index < "2003-05-31") | (tampered.index > "2008-05-31")
+    tampered.loc[outside, numeric] *= 3.0
+    perturbed = walk_forward(tampered, cfg, spec).coefficients
+
+    def at(frame):
+        rows = frame[frame.target_month == target_month]
+        return rows.sort_values(["sector", "feature"]).reset_index(drop=True)[
+            ["feature_mean", "feature_sd"]
+        ]
+
+    pd.testing.assert_frame_equal(at(baseline), at(perturbed))
 
 
 def test_standardized_beta_is_the_raw_beta_rescaled_by_window_sigma(pretest_panel, cfg):
@@ -548,23 +759,139 @@ def test_stress_scenario_realized_returns_stop_at_the_pre_test_boundary(cfg, pre
 
 
 # --------------------------------------------------------------------------
-# §16.1 items 4, 5, 8 — no subject until Phase 4
+# §16.1 items 4, 5, 8 — the backtest engine, built in Phase 4
 # --------------------------------------------------------------------------
 
 
-@pytest.mark.skip(reason=PENDING_PHASE_4_PORTFOLIO + "; §16.1 item 4")
-def test_weights_are_fixed_before_realized_returns_are_observed():
-    """Month t's weights must be a function of information through t only."""
+def test_ranking_implied_weights_do_not_depend_on_the_returns_they_will_earn(
+    pretest_panel, cfg
+):
+    """§16.1 item 4 in the form Phase 3 can express it.
+
+    A month's long/short selection is a function of that month's predictions, and
+    the predictions are a function of information through the previous month. So
+    rewriting the returns the book is about to earn must leave the book itself
+    untouched. The carried-through-time version — where the weight at `t` also
+    depends on the weight at `t-1` through turnover — is Phase 4's
+    `src/portfolio.py`.
+
+    The assertion is on the **first** tampered month and no later one, and that
+    boundary is the point rather than a weakening of it. Month `M`'s prediction
+    trains on targets through `M-1`, so once `M`'s return is rewritten it is
+    legitimately part of the training data for `M+1` onward. A test that expected
+    `M+1` to hold still would be asserting that the model ignores its own
+    training set.
+    """
+    spec = ForecastSpec(60, "ols")
+    first_tampered = pd.Timestamp("2010-01-31")
+    baseline = walk_forward(pretest_panel, cfg, spec)
+
+    tampered = pretest_panel.copy()
+    targets = [f"rrel_{s}" for s in cfg.sectors]
+    tampered.loc[tampered.index >= first_tampered, targets] *= -4.0
+    perturbed = walk_forward(tampered, cfg, spec)
+
+    def weights(walk):
+        return select_breadth(rank_predictions(walk.predicted_frame())).loc[[first_tampered]]
+
+    pd.testing.assert_frame_equal(weights(baseline), weights(perturbed))
+
+    # And the tampering is real: the month after does move, because its training
+    # window has legitimately absorbed the rewritten return.
+    following = pd.Timestamp("2010-02-28")
+    assert not np.allclose(
+        baseline.predicted_frame().loc[following].to_numpy(),
+        perturbed.predicted_frame().loc[following].to_numpy(),
+    )
 
 
-@pytest.mark.skip(reason=PENDING_PHASE_4_COSTS + "; §16.1 item 5")
-def test_costs_are_charged_whenever_weights_change():
-    """Any change in weights must incur turnover cost in the month it occurs (§9.1)."""
+def test_carried_portfolio_weights_are_fixed_before_realized_returns_are_observed(
+    pretest_panel, cfg
+):
+    """§16.1 item 4 on the carried book, where turnover links month to month.
+
+    A carried weight depends on the previous month's position as well as this
+    month's ranking, so the property is stronger than the ranking-implied one:
+    rewriting the returns the book is about to earn must leave both the weight
+    *and* the turnover charge alone in the first affected month.
+    """
+    first_tampered = pd.Timestamp("2010-01-31")
+    cost_model = CostModel.from_config(cfg)
+
+    def book(panel):
+        walk = walk_forward(panel, cfg, ForecastSpec(36, "ridge"))
+        return backtest_predictions(
+            walk.predicted_frame(), absolute_return_frame(pretest_panel, cfg), cost_model,
+            risk_free_series(pretest_panel, cfg), "locked", LOCKED_BREADTH,
+        )
+
+    baseline = book(pretest_panel)
+
+    tampered = pretest_panel.copy()
+    targets = [f"rrel_{s}" for s in cfg.sectors]
+    tampered.loc[tampered.index >= first_tampered, targets] *= -4.0
+    perturbed = book(tampered)
+
+    pd.testing.assert_series_equal(
+        baseline.weights.loc[first_tampered], perturbed.weights.loc[first_tampered]
+    )
+    assert baseline.monthly.at[first_tampered, "turnover"] == pytest.approx(
+        perturbed.monthly.at[first_tampered, "turnover"]
+    )
 
 
-@pytest.mark.skip(reason=PENDING_PHASE_4_BETA + "; §16.1 item 8")
-def test_rolling_hedge_beta_uses_trailing_data_only():
-    """§10.5's hedge ratio is estimated on trailing 36 months, never including t+1."""
+def test_costs_are_charged_whenever_weights_change(pretest_panel, cfg):
+    """§16.1 item 5, asserted in both directions on the real book.
+
+    Every month the weights move must carry a trading charge, and every month
+    they do not must carry none. A model that charged a flat monthly fee would
+    satisfy the first and fail the second; one that charged nothing would do the
+    reverse. Both are checked, and the count of each is asserted non-zero so the
+    test cannot pass vacuously.
+    """
+    cost_model = CostModel.from_config(cfg)
+    walk = walk_forward(pretest_panel, cfg, ForecastSpec(36, "ridge"))
+    result = backtest_predictions(
+        walk.predicted_frame(), absolute_return_frame(pretest_panel, cfg), cost_model,
+        risk_free_series(pretest_panel, cfg), "locked", LOCKED_BREADTH,
+    )
+
+    monthly = result.monthly
+    moved = monthly.turnover > 0
+
+    assert moved.any() and (~moved).any(), "Need both cases for this to mean anything."
+    assert (monthly.loc[moved, "trading_cost"] > 0).all()
+    assert monthly.loc[~moved, "trading_cost"].eq(0.0).all()
+
+
+def test_rolling_hedge_beta_uses_trailing_data_only(pretest_panel, cfg):
+    """§16.1 item 8 on the real strategy series.
+
+    The synthetic version, and the arithmetic of §10.5, are in
+    `tests/test_risk_decomposition.py`. What is asserted here is the property on
+    the book this project actually runs: rewriting the market from month `t`
+    onward leaves every hedge ratio up to and including `t` untouched, because
+    each was estimated on months strictly before its own.
+    """
+    cost_model = CostModel.from_config(cfg)
+    walk = walk_forward(pretest_panel, cfg, ForecastSpec(36, "ridge"))
+    result = backtest_predictions(
+        walk.predicted_frame(), absolute_return_frame(pretest_panel, cfg), cost_model,
+        risk_free_series(pretest_panel, cfg), "locked", LOCKED_BREADTH,
+    )
+
+    market = pretest_panel[f"r_{cfg.benchmark}"].reindex(result.months)
+    baseline = trailing_beta(result.net, market)
+
+    target = result.months[100]
+    tampered = market.copy()
+    tampered.loc[target:] *= -9.0
+    perturbed = trailing_beta(result.net, tampered)
+
+    pd.testing.assert_series_equal(baseline.loc[:target], perturbed.loc[:target])
+    assert baseline.loc[result.months[101]] != pytest.approx(
+        perturbed.loc[result.months[101]]
+    )
 
 
 def test_every_section_16_1_item_is_accounted_for():

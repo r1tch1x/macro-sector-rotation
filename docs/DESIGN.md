@@ -210,6 +210,60 @@ different directions. No estimation choice, locked parameter, gate threshold, or
 
 ---
 
+## 2.7 Changes in v2.7, and why
+
+Amendments made during **Phase 3 (forecast model)**. Two of them are decisions §7 required and did
+not supply, and both are written here **before the selection was run** — a criterion chosen after
+seeing which configuration it favours is not a criterion (§2.4). One is a structural finding about
+§6.4 that changes what the pooled variant can be claimed to do. The rest is bookkeeping. No locked
+parameter, gate threshold, feature, or validation boundary moved.
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §7.4, §15 | **The validation selection criterion is now stated**: the **annualized Sharpe ratio of the gross top-2/bottom-2 long-short spread over the validation period (2011–2015)**, before costs, with ties broken toward §7.3's locked 60-month window and then toward the simpler model (OLS → Ridge → Pooled Ridge). | §7.4 says the 12 configurations are "tuned on the validation period" and §15 says validation is used to "select among the 12", but neither says *on what*. Sharpe is the quantity §11.3 and §20 report, so selecting on anything else would optimise one thing and publish another. **Gross rather than net** because the cost model is Phase 4 (§21) and building it early to serve a Phase 3 decision inverts the build order; the consequence — a gross criterion is blind to turnover, and turnover differs across windows — is handled by reporting per-configuration turnover beside the criterion and by a clearly-labelled cost-adjusted *diagnostic* at §9's locked `c = 5bp` and `b = 40bp/yr`. The diagnostic is reported, never selected on. |
+| 2 | §6.2, §7.3, §7.4 | **The "expanding" window's minimum training length is fixed at 36 months**, the shortest fixed window in the same grid. Expanding windows are anchored at the start of the panel. | §7.4 lists `expanding` as one of four window options and §7.3 describes only the fixed case, so the minimum had to come from somewhere. Reusing the grid's own shortest window means the number was not chosen by looking at what it produced. It does not bind on the validation period: by 2011-01 every configuration, including the 120-month one, has a full training sample, so all twelve predict exactly the same 60 months and the comparison is like-for-like. |
+| 3 | §6.4, §17.6 | **The pooled panel variant cannot rank sectors on macro information, and this is structural rather than an implementation choice.** Recorded as new §17.6 and implemented literally as specified. | Δ2Y, ΔSlope, ΔCredit and OilRet are **sector-invariant**: within a month, all nine sectors see the same value. A pooled model estimates one *shared* coefficient per feature, so each macro feature contributes an identical amount to all nine predictions and cannot change their order — before any demeaning. §6.4's prescribed cross-sectional demeaning makes this visible rather than causing it: the four macro columns demean to exactly zero. What remains is momentum (which does vary by sector) plus sector fixed effects. The pooled variant is therefore a momentum-plus-fixed-effects ranker, and §14's momentum-only baseline is its natural comparison. This is reported as a finding, not repaired: repairing it means sector-interacted coefficients, which is a different model and a change to a locked grid. |
+| 4 | §6.4, §11.3 | Pooled predictions are **cross-sectional deviations**, not levels, so **RMSE is not comparable** between the pooled and per-sector models and is not used for anything. Ranking statistics — Spearman IC, top/bottom spread, hit rate — are unaffected, because a per-month constant cannot change a within-month ordering. | The §6.4 demeaning removes each month's cross-sectional mean from the target, and nothing in the model forecasts that mean back. Comparing a level forecast against a deviation forecast on squared error would rank the models by an artifact of scale. |
+| 5 | §7.1, §6.4 | **Order of operations fixed** for the pooled model: standardize with training-window μ/σ **first** (§7.1), then cross-sectionally demean within each month (§6.4), then absorb sector fixed effects by within-sector demeaning so the fixed effects are **unpenalized**. | Demeaning first would give the macro columns zero standard deviation and standardization would divide by zero. Penalizing fixed effects along with slopes would shrink sector identity toward zero for a reason no section asks for. |
+| 6 | §17.7 | New section recording what Phase 3 measured about its own selection: the development-to-validation rank correlation across the twelve configurations is **−0.224**, the winner's validation Sharpe falls from **+0.836** to **+0.140** without its five largest months, and `RidgeCV` sits at the ceiling of §7.2's α grid in **53%** of fits. | These are the numbers that decide how much the §7.4 selection is worth, and they say: not much. §23 lists "results are not robust across specifications" as a fully credible outcome, and this is that outcome arriving three phases early. The α ceiling is recorded as an **open question about a locked parameter, deliberately not acted on** — widening the grid after seeing which way it binds is exactly §2.4. |
+| 7 | §19, §21 | New modules `src/forecast_model.py` and `src/ranking.py`, new script `scripts/run_phase3.py`, new tests `tests/test_forecast_model.py` and `tests/test_ranking.py`, `notebooks/03_model_selection.ipynb`, and six new `outputs/` artifacts. | Recorded so the §19 tree matches the repository, as v2.6 did for Phase 2. |
+| 8 | `config.yaml` | The comment above `credit_spread` quoted the withdrawn **+0.02 / −0.25** correlations. Replaced with v2.6's measured **−0.20 / −0.46** (full panel). | v2.6 corrected §4.2 and §17.2 but not the copy of the same claim in `config.yaml`, leaving a retracted number in a tracked file. |
+
+> **What this does not change.** §6.2's feature set, the §7.4 grid (still 4 × 3 = 12), the locked
+> momentum lookback (L = 3), the locked breadth (top-2 / bottom-2), §7.2's in-window `RidgeCV`, both
+> hard-gate thresholds, and §15's period boundaries are all untouched. Phase 3 estimates nothing on
+> 2016–2025 and reads no value from it, so it adds no `RUN_LOG.md` entry.
+
+---
+
+## 2.8 Changes in v2.8, and why
+
+Amendments made during **Phase 4 (backtest and risk decomposition)**. Three record decisions §9–§12
+required and did not supply, all written down **before the backtest was first run**. One closes a
+§15/§21 conflict the same way v2.6 item 3 closed the §13.2 one. One adds an exhibit. No locked
+parameter, gate threshold, feature, period boundary, or selected configuration moved.
+
+| # | Section(s) | Change | Reason |
+|---|---|---|---|
+| 1 | §10, §11, §12, §14, §21 | **Phase 4 runs entirely on the pre-test window, 1999–2015.** Every backtest, baseline, cost figure, beta/alpha decomposition, ablation and specification-uncertainty number Phase 4 produces is a pre-test number and is labelled `fit_period = development_plus_validation`. Phase 5 re-runs the same machinery once on 2016–2025. | §21 assigns all of this to Phase 4 and §15 reserves 2016–2025 for a single evaluation in Phase 5, so the sections as written cannot both be satisfied — §10.1 quotes test-window betas, §11.1 quotes ~115 test months, §12 says "run the full 192-configuration space across the test period". This is the same conflict v2.6 item 3 resolved for §13.2, and it gets the same resolution: **build and exercise the machinery now, on months §15 permits; Phase 5 changes one argument.** A look cannot be un-taken, so the conservative reading wins. |
+| 2 | §10.3 | **Fama-French factors are pulled from the Ken French data library** into a new immutable `factors_YYYYMMDD.parquet` snapshot, alongside a **panel-derived sector-momentum proxy** reported next to them. §10.3's offline fallback is not needed. | §10.3 names Ken French and offers a proxy only "if unavailable offline"; it is available, so the real factors are used. The proxy is kept as a corroborating control rather than a substitute, because the strategy's own momentum feature is *relative sector* momentum and French's MOM is cross-sectional single-stock momentum — they are different things, and the honest control for "does macro add anything beyond the momentum already in the model" is the one built from the same universe the model trades. Both are reported; if they disagree, that is the finding. |
+| 3 | §10.3, §4.3 | Factor months are **calendar month-end**; this project's months are anchored on the last SPY trading day (§4.3). The two coincide for monthly equity returns and the alignment is treated as exact, **recorded as an approximation** rather than asserted. | CRSP monthly returns run last-trading-day to last-trading-day, which is what §4.3's anchor is, so the mismatch is nil in the ordinary case and at most one trading session in an edge case. Small, real, and cheaper to state than to prove. |
+| 4 | §8, §9.3 | Portfolio returns are computed from **absolute** sector returns `r_i`, not relative. For every dollar-neutral breadth this is **identical** — the benchmark terms cancel exactly, `0.25(rrel_1+rrel_2−rrel_8−rrel_9) = 0.25(r_1+r_2−r_8−r_9)` — and for `long-only-2` and §14's equal-weight baseline, which are not dollar-neutral, only the absolute version is correct. Asserted as a test. | v2.1 item 12 flagged that `long-only-2` breaks §16.2's weight identity; it breaks the return identity too, and less visibly. One code path that is provably the same thing for the locked breadth beats two paths that agree until they do not. |
+| 5 | §9.3 | **`long-only` breadths are not excess returns.** For those, and for §14's equal-weight long-only baseline, the risk-free rate **is** subtracted before computing a Sharpe ratio; for every dollar-neutral book it is **not**, per §9.3. Which treatment a series received travels with it in a `return_basis` column. | §9.3's rule — report an excess return and then do not subtract the risk-free rate again — is written for the dollar-neutral book and is wrong for a funded long-only one. Over a test window spanning 0%–5.4% rates, applying the dollar-neutral rule to a long-only comparison would hand it a free 5%/yr. §9.3 warns that double-subtracting is the error an interviewer checks for; not-subtracting-at-all on a funded book is the same error in the other direction. |
+| 6 | §12, §11.2 | The **192 configuration Sharpes are reported without individual confidence intervals**, and the reason is stated wherever the exhibit appears. The locked configuration keeps its full interval, and §12.1 (below) supplies the inferential counterpart. | CLAUDE.md requires every reported metric to carry an interval, and 192 intervals would satisfy the letter of that. But the 192 are point estimates **on the same months**, and §12's exhibit is their *dispersion under specification choice* — a property of researcher degrees of freedom, not a sampling estimate of a population quantity. Attaching a sampling interval to each would invite exactly the misreading §12 exists to prevent: that the top of the distribution is a result. |
+| 7 | **new §12.1** | **A permutation null for the selection procedure itself.** Under a null of no timing skill anywhere in the grid, what Sharpe does *best-of-twelve* produce? Constructed by permuting the relative-return panel across months, re-running all twelve configurations walk-forward, and recording the maximum validation Sharpe; repeated over many draws. Pre-registered at **500 draws**, seeds 0–499. | §12 quantifies how much the answer depends on the specification. It does not answer the question that decides what the §7.4 selection is worth: *how large a best-of-twelve Sharpe would pure noise produce?* Phase 3 measured a selected +0.836 and three diagnostics saying not to believe it; this turns "do not believe it" into a calibrated statement. The infrastructure already existed, so the exhibit is nearly free. **The draw count is fixed here, before the test was run**, so it cannot be extended until the answer looks better. |
+| 8 | §7.4, §17.7, §20, §22 | **Four diagnostics travel with `ridge_36` wherever it is reported** — its development-period Sharpe, the development-to-validation rank correlation across the twelve, its five-month fragility, and §12.1's selection-null percentile. They are emitted into `outputs/locked_configuration_caveats.csv`, embedded in every provenance block, **printed ahead of the first Sharpe ratio** by every run script and notebook that names the configuration, and required in the README and any phase report that quotes it. The §12.1 row is emitted even when the null has not been run, marked `not_computed`, so the row count is fixed and absence is visible. Tests assert both. | The selection stands — it was made by the pre-registered §7.4 procedure and a configuration's own performance profile is not grounds to reselect. But a caveat that lives only in the phase report that discovered it will not survive into §20's one-page summary, which is where it matters most, and §17's whole premise is that limitations are stated by the author rather than discovered by the reader. Making it an artifact rather than a paragraph is what stops it from being dropped. |
+| 9 | §14 | §14's `historical_average` baseline is implemented as a **non-grid model**: `ForecastSpec` accepts it, `configuration_grid()` does not emit it, and the grid stays at **4 × 3 = 12**. A test asserts both. | The baseline needs the same walk-forward machinery as the models it is a baseline *for*, but it is not a candidate specification and must never be selectable. |
+| 10 | **new §17.8** | Phase 4's limitations, with the numbers it measured. The headline: §12.1's null puts the observed best-of-twelve Sharpe of **+0.836** at the **88th percentile** of what pure noise produces (**p = 0.116**), costs take **77%** of the gross result, and alpha against market + momentum is **−0.29%/yr (t = −0.20)**. | §23 lists "momentum dominates; macro features add nothing beyond it" and "results are not robust across specifications" as fully credible outcomes. Phase 4 measured both. §10.3's own instruction — *if alpha vanishes once momentum is included, the honest conclusion is that the macro variables contribute nothing beyond the momentum signal* — is followed rather than hedged. |
+| 11 | §19, §21 | New modules `src/portfolio.py`, `src/costs.py`, `src/backtest.py`, `src/risk_decomposition.py`, `src/specification.py`; new scripts `scripts/run_phase4.py` and `scripts/run_selection_null.py`; new tests; `notebooks/04_backtest.ipynb`; new `outputs/` artifacts. **All §16.1 and §16.2 items are now asserted — the suite has no skips.** | Recorded so the §19 tree matches the repository, as v2.6 and v2.7 did. |
+
+> **What this does not change.** §6.2's feature set, §7.4's grid and its selected configuration
+> (`ridge_36`), §7.2's α grid, §7.3's window, the locked momentum lookback and breadth, §9's locked
+> cost parameters, both hard-gate thresholds, and §15's period boundaries are all untouched. Phase 4
+> estimates nothing on 2016–2025 and adds no `RUN_LOG.md` entry.
+
+---
+
 ## 3. Universe
 
 ### Primary universe — 9 SPDR sector ETFs
@@ -529,6 +583,29 @@ v1 specified separate regressions per sector. That is defensible but is not how 
 
 Report ranking performance for both. The pooled model has ~9× the observations per coefficient and may well win. Whichever is better, having tested both — and being able to say why — is a materially stronger position than defending one arbitrarily.
 
+> **What pooling actually does to this feature set** *(v2.7)*. Four of the five §6.2 features are
+> **sector-invariant** — within a month, every sector sees the same Δ2Y, ΔSlope, ΔCredit and
+> OilRet. A pooled model estimates one *shared* coefficient per feature, so each macro feature adds
+> the same number to all nine predictions and **cannot change their order.** That is true before any
+> demeaning; the cross-sectional demeaning above makes it visible rather than causing it, by
+> sending the four macro columns to exactly zero. What is left to rank on is momentum, which does
+> vary across sectors, plus the sector fixed effects. **The pooled variant is a
+> momentum-plus-fixed-effects ranker**, and §14's momentum-only baseline is the comparison that
+> matters for it. This is implemented as specified and reported as a finding (§17.6), not repaired:
+> the repair is sector-interacted coefficients, which is a different model and a change to a locked
+> grid.
+>
+> **Order of operations** *(v2.7)*: standardize with the training window's μ/σ (§7.1) **first**,
+> then demean cross-sectionally within each month, then absorb the sector fixed effects by
+> within-sector demeaning so they are not shrunk by the ridge penalty. Demeaning first would leave
+> the macro columns with zero standard deviation and standardization would divide by zero.
+>
+> **Scale** *(v2.7)*: because the target is demeaned within each month and nothing forecasts that
+> mean back, pooled predictions are cross-sectional *deviations*, not levels. Ranking statistics are
+> unaffected — a per-month constant cannot reorder a month — but squared-error comparison against
+> the per-sector models would be measuring a difference of scale, so RMSE is not used to compare
+> across the pooled/per-sector split.
+
 ---
 
 ## 7. Estimation details
@@ -572,6 +649,37 @@ Tuned on the validation period, **12 combinations total**:
 - Model: {OLS, Ridge, Pooled Ridge} — 3 options
 
 The full **192**-configuration space remains explorable in the Scenario Lab, but is used only for the specification-uncertainty analysis (§12), never for selection. *(v2.1: was "480" and cited §11; see §12 for the explicit enumeration.)*
+
+#### The selection criterion *(v2.7)*
+
+Stated here **before the selection was run**, because a criterion picked after seeing which
+configuration it favours is not a criterion (§2.4):
+
+> **Select the configuration with the highest annualized Sharpe ratio of the gross top-2/bottom-2
+> long-short spread over the validation period (2011–2015).** Ties break toward §7.3's locked
+> 60-month window, then toward the simpler model in the order OLS → Ridge → Pooled Ridge.
+
+- **Sharpe**, because it is what §11.3 and §20 report. Selecting on one quantity and publishing
+  another is how a configuration comes to look better than it is.
+- **The top-2/bottom-2 spread**, because §8 locks that breadth and it is the signal the strategy
+  actually trades. `r_spread,t+1 = 0.25·(r_1 + r_2 − r_8 − r_9)`, the §8 gross return.
+- **Gross, not net**, because the cost model is Phase 4 (§21) and building it early to serve a
+  Phase 3 decision inverts the build order. A gross criterion is blind to turnover, and turnover
+  does differ across window lengths, so per-configuration turnover is reported beside the criterion
+  and a **cost-adjusted diagnostic** at §9's locked `c = 5bp` and `b = 40bp/yr` is reported next to
+  it. The diagnostic exists so a cost-driven reversal is visible rather than discovered in Phase 4.
+  It is never selected on.
+- **Every configuration's metrics carry bootstrap intervals** (§11.2). Sixty validation months put a
+  standard error near 0.45 on an annualized Sharpe, so the twelve are very unlikely to be
+  distinguishable from one another. **That is a result, not an obstacle**: it is the §12
+  specification-uncertainty finding arriving early, and the report states it rather than presenting
+  the argmax as though it were a discovery.
+
+**The expanding window** *(v2.7)* requires a minimum training length, which §7.3 does not give
+because it describes only the fixed case. It is set to **36 months**, the shortest fixed window in
+this same grid, and expanding windows are anchored at the start of the panel. It does not bind on
+the validation period: by 2011-01 even the 120-month configuration has a full training sample, so
+all twelve configurations predict exactly the same 60 months.
 
 ---
 
@@ -622,6 +730,15 @@ A dollar-neutral book posts collateral that earns approximately the risk-free ra
 Fetch `DGS3MO` and record it, but:
 
 > **Report the strategy return as an excess return, i.e. excluding collateral interest.** Then, when computing the Sharpe ratio, **do not subtract the risk-free rate again.** The series is already an excess return. Double-subtracting is a common error and an interviewer will check for it. Document this choice explicitly in the Methodology page.
+
+> **This rule is for the dollar-neutral book and is wrong for a funded one** *(v2.8)*. `long-only-2`
+> in §12's grid and §14's equal-weight long-only baseline hold 100% long with no offsetting short,
+> so their returns are **total** returns, not excess ones, and no collateral is posted. For those
+> series the risk-free rate **is** subtracted before computing a Sharpe ratio. Over a window
+> spanning 0%–5.4% rates, applying the dollar-neutral rule to a funded long-only comparison would
+> hand it roughly 5%/yr for free — the same error §9.3 warns about, in the other direction. Every
+> return series therefore carries a `return_basis` column recording which treatment it received:
+> `excess_dollar_neutral` or `total_funded`.
 
 ### 9.4 Total
 ```
@@ -802,6 +919,47 @@ Produce:
 
 This exhibit demonstrates awareness of researcher degrees of freedom — a level of self-critique that most projects lack entirely.
 
+> **No individual intervals on the 192** *(v2.8)*. The 192 Sharpes are point estimates on the *same
+> months*; what this exhibit measures is their dispersion under specification choice, which is a
+> property of researcher degrees of freedom rather than a sampling estimate of anything. Attaching a
+> sampling interval to each would invite the precise misreading the section exists to prevent — that
+> the top of the distribution is a result. The locked configuration keeps its full interval, and
+> §12.1 supplies the inferential counterpart.
+
+### 12.1 A permutation null for the selection procedure *(v2.8)*
+
+§12 asks how much the answer depends on the specification. It does not answer the question that
+decides what the §7.4 selection is worth:
+
+> **How large a "best of twelve" Sharpe would pure noise produce?**
+
+Selecting the maximum of twelve noisy estimates biases that maximum upward, and no bootstrap around
+the selected winner corrects for it — the bootstrap resamples months, not the selection. So the null
+is simulated directly:
+
+```
+for each draw:
+    permute the relative-return panel across months, leaving features in place
+    run all twelve §7.4 configurations walk-forward
+    score each on the validation period
+    record max(validation Sharpe)
+```
+
+Permuting the target across months destroys any correspondence between a month's features and its
+returns while preserving each month's cross-section and the whole series' distribution. Every
+configuration is then, by construction, skill-free — and the recorded maximum is what the §7.4
+procedure returns from noise alone.
+
+**Pre-registered at 500 draws, seeds 0–499**, fixed before the test was run so the count cannot be
+extended until the answer improves (§2.4). Report the null distribution's median and 90th/95th
+percentiles, and the observed selected Sharpe's percentile within it. If the observed value sits in
+the body of the null, the correct statement is that the selection procedure produced a number
+indistinguishable from what it would produce on noise — which is a stronger and more useful claim
+than any single Sharpe with an interval.
+
+This is a statement about the **procedure**, not about the strategy. It says nothing about whether
+the locked configuration will work out-of-sample; it says what its *selection* is evidence of.
+
 ---
 
 ## 13. Historical analysis and stress scenarios
@@ -936,6 +1094,23 @@ Two deliberate exceptions, both recorded:
 |---|---|---|
 | **Yes** | §13.2 stress-scenario **factor moves** — macro levels only | Computed in Phase 2. Carries no sector-performance information and the Scenario Lab needs the presets. Disclosed in `RUN_LOG.md`. |
 | **No** | §13.2 **realized sector rotation** for the four post-2015 episodes | Withheld to Phase 5 as `realized_status = "pending_phase5"`. This is outcome data and §15 governs it. |
+
+**Development is training data for the Forecast Model, not a held-out period** *(v2.7)*. The table
+above reads as three disjoint windows, and for the Sensitivity Model it is: a fit on 1999–2010 sees
+1999–2010 and nothing else. The Forecast Model is different, because §7.3 refits on a *trailing*
+window. Every validation-month prediction is produced by a model trained on months reaching back
+into the development period — a 120-month window standing at 2011-01 trains almost entirely on
+development data. So:
+
+- **Development months feed every validation-window training set.** Development is not held out from
+  the Forecast Model in any sense; it is simply never used for *selection*.
+- A development-period performance number for the Forecast Model is therefore **not** an independent
+  check. It is reported for contrast — a configuration that behaves oppositely in the two eras is
+  being ranked by noise, which is worth seeing — and nothing is ever chosen on it.
+- The only window that is held out is **2016–2025**, and only until Phase 5.
+
+This follows from §7.3 rather than changing anything, but §15's table does not say it, and "1999–2010
+— explore data, verify transformations" invites the opposite reading.
 
 Rules:
 - The locked test period is touched exactly once. If the pipeline changes after that run, the run is invalid and must be documented as a second look.
@@ -1151,6 +1326,132 @@ they qualify.
   feature-contribution chart is apportioning shared variance by conditioning, not measuring
   independent channels.
 
+### 17.6 The pooled variant carries no macro information *(v2.7)*
+
+A third of the §7.4 selection grid is the pooled panel model of §6.4, and on this feature set it
+**cannot rank sectors on macro at all**. The argument is structural, not empirical:
+
+1. Δ2Y, ΔSlope, ΔCredit and OilRet are **sector-invariant** — one value per month, shared by all
+   nine sectors.
+2. A pooled model estimates **one shared coefficient** per feature.
+3. So each macro feature contributes the *same* number to all nine of a month's predictions, and a
+   constant added to every element of a list cannot reorder it.
+
+Cross-sectional demeaning (§6.4) does not create this and does not fix it; it makes it legible, by
+sending the four macro columns to exactly zero. The pooled model's rankings come from momentum,
+which varies across sectors, and from sector fixed effects, which are a constant per sector. The
+per-sector models of §6.2 escape this only because they fit **nine different** coefficient vectors,
+so the same Δ2Y move implies different responses for different sectors.
+
+Consequences to state wherever a pooled result is quoted:
+
+- The pooled variant is best read as **momentum plus sector fixed effects**, and §14's
+  momentum-only baseline is its natural comparison rather than the per-sector macro models.
+- Its §18.3 attribution chart shows **exactly zero** contribution from all four macro features. That
+  is the model being reported honestly, not a broken chart.
+- If the pooled variant wins the §7.4 selection, the correct reading is *"a momentum ranker beat the
+  macro models"*, which is §14's stated expectation and §23's first fully credible outcome — not
+  *"pooling the macro information helped"*.
+- The repair, were one wanted, is **sector-interacted** macro coefficients estimated under a shared
+  ridge penalty — partial pooling that keeps cross-sectional differentiation while shrinking toward
+  a common response. That is a different model and a fourth grid cell, so it is a design change and
+  is **not** made here.
+
+### 17.7 Phase 3 limitations *(v2.7)*
+
+Specific to the Forecast Model and the §7.4 selection. All of these belong on the Methodology page
+next to the exhibits they qualify, and the first two govern how much the selected configuration is
+worth.
+
+- **The §7.4 selection is ranking noise, and it can be shown.** Across the twelve configurations,
+  the rank correlation between development-period and validation-period Sharpe is **−0.224** — the
+  configurations that did well in one era did slightly *worse* in the other. The winner
+  (`ridge_36`, validation Sharpe **+0.836**) has a development-period Sharpe of **−0.147**. §7.4
+  requires one specification to carry into the locked test, so one is carried; nothing about that
+  choice should be read as evidence that it is the best of the twelve.
+- **The winner's interval is not a significance statement about the winner.** It is the maximum of
+  twelve noisy estimates, so its point estimate is biased upward and the percentile bootstrap
+  around it does not correct for the selection. Nine of the twelve configurations have intervals
+  that overlap the winner's.
+- **The winner's validation result is concentrated in five months.** Its annualized Sharpe is
+  **+0.836** over all 60 validation months and **+0.140** over the 55 that remain when the five
+  largest-magnitude months are removed. The median monthly spread is +0.0022 against a mean of
+  +0.0038, and 34 of 60 months are positive. §11.4 asks this question of the test period; it is
+  worth asking of the selection too, and the answer weakens it.
+- **The ridge penalty is at the ceiling of §7.2's grid more than half the time.** `RidgeCV` selects
+  α = 1000 — the top of `np.logspace(-2, 3, 20)` — in **53%** of the selected configuration's fits,
+  and the median selected α is the ceiling. Generalized cross-validation wants more shrinkage than
+  the grid offers. The straightforward reading is the estimator reporting that the features carry
+  very little, which is §6.2's stated expectation; the competing reading is that the grid is too
+  narrow. **The grid is a locked parameter and was not widened**, because widening it after seeing
+  which way it binds is the §2.4 problem. It is recorded here as an open question for whoever
+  revisits §7.2.
+- **The model forecasts a small fraction of what it aims at.** The selected configuration's
+  predictions have a standard deviation of 0.0090 against 0.0313 for the relative returns they
+  predict. This is what §6.2 predicts and is not a defect, but it means a prediction should never
+  be quoted as a point forecast of next month's return.
+- **The pooled variant carries no macro information** — see §17.6. Four of the twelve
+  configurations are momentum-plus-fixed-effects rankers.
+- **The selection criterion is gross of costs**, so it is blind to turnover, which ranges from 0.17
+  to 1.33 per month across the twelve. The cost-adjusted diagnostic agrees with the gross criterion
+  on this data, so nothing was decided by the omission — but that is an observed fact about this
+  run, not a property of the method.
+- **Squared error is not comparable across the pooled/per-sector split** (§6.4, v2.7), so no RMSE
+  or R² figure is used to compare the two families. Only ranking statistics are.
+
+### 17.8 Phase 4 limitations *(v2.8)*
+
+Specific to the backtest, the cost model and the decompositions. All of these are pre-test numbers
+(1999–2015); Phase 5 re-runs the same machinery once on 2016–2025.
+
+- **The §7.4 selection is not distinguishable from noise, and §12.1 now says so with a number.**
+  Under a null of no timing skill anywhere in the grid, *best-of-twelve* produces a median
+  validation Sharpe of **+0.442**, a 90th percentile of **+0.867** and a maximum of **+1.428** over
+  500 draws. The observed selected Sharpe of **+0.836** sits at the **88th percentile** of that null
+  — **empirical p = 0.116**. **93%** of null draws produce a *positive* best-of-twelve Sharpe. The
+  correct reading is that the §7.4 procedure returned a number pure noise beats about one time in
+  nine. This is a statement about the *procedure*, not a prediction about the locked configuration's
+  out-of-sample behaviour.
+- **Costs consume most of the gross result.** On the pre-test window the locked configuration earns
+  **+0.86%/yr gross** and **+0.20%/yr net**: §9's trading and borrow charges take **0.66%/yr**, or
+  77% of the gross. At `c = 10bp` — one step up §9.1's own sweep — the net return is **negative**.
+  A result that survives only at the lowest cost assumption in its own sweep is not a robust result.
+- **Two baselines beat the model.** §14's historical-average baseline (Sharpe **+0.055**) and the
+  equal-weight long-only alternative (**+0.499**, funded basis) both outscore the locked
+  configuration's **+0.026**. §14's stated bar — beat momentum-only by a margin exceeding the noise
+  — is cleared only because momentum-only is itself *negative* (**−0.219**) over this window, which
+  is a fact about the window rather than evidence for the model.
+- **Alpha is indistinguishable from zero, and negative once momentum is controlled for.** Against
+  the market alone, **+0.95%/yr (t = 0.63)**. Against market + momentum, **−0.29%/yr (t = −0.20)**,
+  with R² rising from **0.035 to 0.306**. §10.3's own instruction applies: *if alpha vanishes once
+  momentum is included, the honest conclusion is that the macro variables contribute nothing beyond
+  the momentum signal.* That is the conclusion.
+- **The book is market-neutral in practice on this window, so §10.1's warning does not bite here.**
+  Realized beta **−0.097**, inside §10.2's ±0.2 band; hedging moves the Sharpe from **+0.094 to
+  +0.316** rather than collapsing it. §10.1's scenario — a disguised long-tech position — is a
+  *test-window* risk, because that is where the sustained bull market and the sector-tilt exposure
+  coincide. Phase 5 is where this check earns its place.
+- **The result is carried by 2008–2009.** The five largest-magnitude months are all in that window,
+  and removing them turns a Sharpe of **+0.026** into **−0.026**. Excluding calendar 2008 entirely
+  gives **+0.063**. §11.4 asks this of 2020 on the test window; asked of the pre-test window, the
+  answer is that a near-zero result is a near-zero result either way.
+- **§12's 192 configurations share only 71 months.** The common window is set by the longest
+  training window crossed with the longest momentum lookback, so the pre-test dispersion exhibit
+  rests on six years. The locked configuration's Sharpe *on those 71 months* is **+0.512** — not the
+  **+0.026** it scores over its own 164 — and the two must never be quoted as the same number. This
+  does not bind on the test window, where every configuration has ample history.
+- **The specification distribution straddles zero.** Median Sharpe **−0.170**, IQR **1.011**, only
+  **45.8%** of configurations positive and **27.6%** with positive alpha. §12's own interpretation
+  rule applies verbatim: the strategy's performance is not robust to specification choices.
+- **The ablations are five uncorrected comparisons.** Only removing Δ2Y produces a Sharpe change
+  whose interval excludes zero (**−0.215 [−0.494, −0.006]**), and at a 5% level roughly one in five
+  such comparisons would be expected to do that by chance. No individual ablation should be quoted
+  as a discovery, and none is the basis of any claim here.
+- **The factor alignment is approximate.** French's calendar months against §4.3's last-SPY-trading-
+  day anchors — see v2.8 item 3. The residual mismatch is at most one session and is not corrected.
+
+---
+
 ## 18. Application architecture
 
 ### 18.1 Separation of concerns — enforce this
@@ -1208,30 +1509,35 @@ macro-sector-rotation/
 │   ├── 00_sensitivity_model.ipynb # Phase 0
 │   ├── 01_data_validation.ipynb
 │   ├── 02_event_studies.ipynb
-│   └── 03_model_selection.ipynb
+│   ├── 03_model_selection.ipynb
+│   └── 04_backtest.ipynb
 ├── scripts/
 │   ├── fetch_data.py              # Only module permitted to hit the network
 │   ├── make_fixture.py            # Builds the dev-period test fixture
 │   ├── run_phase0.py
 │   ├── run_phase2.py              # Historical analysis + Scenario Lab fit (v2.6)
+│   ├── run_phase3.py              # Forecast model grid + §7.4 selection (v2.7)
+│   ├── run_phase4.py              # Backtest, costs, risk decomposition (v2.8)
+│   ├── run_selection_null.py      # §12.1 permutation null, ~16 min (v2.8)
 │   └── run_research.py            # Precomputes everything in outputs/
 ├── src/
 │   ├── config.py                  # Config load; FRED key from env only
-│   ├── data_loader.py             # Snapshots; SHA256 verified on read (v2.5)
+│   ├── data_loader.py             # Snapshots incl. FF factors (v2.5, v2.8)
 │   ├── data_validation.py
 │   ├── pipeline.py                # The one validated build path (v2.5)
 │   ├── features.py                # Incl. §5 Feature 5 momentum (v2.5)
 │   ├── sensitivity_model.py       # Contemporaneous
-│   ├── forecast_model.py          # Lagged
+│   ├── forecast_model.py          # Lagged; walk-forward OLS/Ridge/pooled (v2.7)
 │   ├── historical_analysis.py     # Correlations, rolling §6.1 fits (v2.6)
 │   ├── event_study.py             # §13.1, expanding-window percentiles (v2.6)
 │   ├── stress_scenarios.py        # §13.2 named episodes (v2.6)
-│   ├── ranking.py
-│   ├── portfolio.py
-│   ├── costs.py
-│   ├── backtest.py
+│   ├── ranking.py                 # §8 ranks, spread, IC, §7.4 selection (v2.7)
+│   ├── portfolio.py               # §8 weights through time, by breadth (v2.8)
+│   ├── costs.py                   # §9 trading, borrow, collateral (v2.8)
+│   ├── backtest.py                # Engine + §14 baselines (v2.8)
 │   ├── attribution.py
-│   ├── risk_decomposition.py      # Beta/alpha
+│   ├── risk_decomposition.py      # §10 beta/alpha, hedged variant (v2.8)
+│   ├── specification.py           # §12, §12.1, §11.5 exhibits (v2.8)
 │   └── metrics.py                 # Includes bootstrap_ci
 ├── tests/
 │   ├── fixtures/
@@ -1244,10 +1550,19 @@ macro-sector-rotation/
 │   ├── test_historical_analysis.py # Correlations, rolling fits, GICS flags (v2.6)
 │   ├── test_event_study.py         # Expanding percentiles, event boundaries (v2.6)
 │   ├── test_stress_scenarios.py    # §13.2 presets and the §15 gate (v2.6)
-│   ├── test_portfolio_weights.py
-│   └── test_costs.py
+│   ├── test_forecast_model.py      # Walk-forward, RidgeCV, pooled (v2.7)
+│   ├── test_ranking.py             # §8 ranks and §7.4 selection (v2.7)
+│   ├── test_portfolio_weights.py   # §8, §16.2 item 5 (v2.8)
+│   ├── test_costs.py               # §9, §16.2 item 4 (v2.8)
+│   ├── test_backtest.py            # Engine, §14 baselines (v2.8)
+│   ├── test_risk_decomposition.py  # §10, §16.1 item 8 (v2.8)
+│   └── test_specification.py       # §12, §12.1, §11.5 (v2.8)
 └── outputs/
-    ├── predictions.csv
+    ├── predictions.csv                     # Phase 3: locked config, walk-forward
+    ├── forecast_rankings.csv               # §8 ranks, predicted vs realized (v2.7)
+    ├── forecast_attribution.csv            # §18.3, Forecast Model (v2.7)
+    ├── model_selection.csv                 # §7.4 twelve configurations (v2.7)
+    ├── model_selection_spreads.csv         # per-config monthly spreads (v2.7)
     ├── portfolio_returns.csv
     ├── coefficient_history.csv
     ├── sensitivity_coefficients.csv        # Phase 0: descriptive + gate fits
@@ -1262,8 +1577,17 @@ macro-sector-rotation/
     ├── stress_scenario_moves.csv           # (v2.6)
     ├── stress_scenario_rotation.csv        # (v2.6)
     ├── stress_scenario_comparison.csv      # (v2.6)
-    ├── risk_decomposition.csv
-    ├── specification_distribution.csv
+    ├── risk_decomposition.csv              # §10, single- and multi-factor
+    ├── rolling_beta.csv                    # §10.4 (v2.8)
+    ├── factor_exposures.csv                # §10.3 (v2.8)
+    ├── baselines.csv                       # §14 (v2.8)
+    ├── cost_summary.csv                    # §9 decomposed (v2.8)
+    ├── ablations.csv                       # §11.5 (v2.8)
+    ├── specification_distribution.csv      # §12, 192 configurations
+    ├── selection_null.csv                  # §12.1 permutation null (v2.8)
+    ├── random_ranking_distribution.csv     # §14's null, 1,000 seeds (v2.8)
+    ├── hedged_variant.csv                  # §10.5 (v2.8)
+    ├── locked_configuration_caveats.csv    # v2.8 item 8
     ├── performance_summary.csv
     └── figures/
 ```
@@ -1390,9 +1714,9 @@ Load ETF and macro data, build features over the full history, validate, then ru
 
 **Phase 2 — Historical analysis.** Correlations, event studies with expanding-window percentiles, rolling contemporaneous coefficients with GICS break annotations, named stress scenarios. **Also fit the 1999–2015 Sensitivity Model that the Scenario Lab and §20 consume** *(v2.2)*.
 
-**Phase 3 — Forecast model.** Rolling OLS, rolling Ridge with in-window `RidgeCV`, pooled panel variant, validation-period selection across 12 configurations, sector rankings, prediction attribution.
+**Phase 3 — Forecast model.** Rolling OLS, rolling Ridge with in-window `RidgeCV`, pooled panel variant, validation-period selection across 12 configurations, sector rankings, prediction attribution. *(v2.7: the selection criterion is stated in §7.4 and was fixed before the selection was run; the pooled variant's structural limitation is §17.6. Phase 3 estimates nothing on 2016–2025 — walk-forward predictions stop at 2015-12 and `walk_forward` refuses later target months unless a caller opts in, which Phase 5 does and Phase 3 does not.)*
 
-**Phase 4 — Backtest and risk decomposition.** Portfolio construction, full cost model, all baselines, bootstrap confidence intervals, beta/alpha decomposition, hedged variant, ablations, specification-uncertainty distribution.
+**Phase 4 — Backtest and risk decomposition.** Portfolio construction, full cost model, all baselines, bootstrap confidence intervals, beta/alpha decomposition, hedged variant, ablations, specification-uncertainty distribution. *(v2.8: all of it on the **pre-test window 1999–2015**. §21 assigns this work to Phase 4 and §15 reserves 2016–2025 for Phase 5, so the machinery is built and exercised on months §15 permits and Phase 5 changes one argument — the same resolution v2.6 gave §13.2. Adds §12.1's permutation null for the selection procedure.)*
 
 **Phase 5 — Locked test run.** Run 2016–2025 once. Log it in `RUN_LOG.md`. Write the one-page summary from the actual numbers.
 

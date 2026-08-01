@@ -5,18 +5,19 @@ can be scrupulously free of future information and still be joining the wrong
 sector to the wrong month, or reporting a relationship the estimator would have
 produced from noise.
 
-All five §16.2 items are defined over the backtest engine — shuffled training
-targets, random rankings, cost monotonicity, portfolio weight identities — which
-is Phase 4. They are declared here as skips naming the module that unblocks each
-one, and are **not** the whole of this file. The same destroy-the-signal logic
-applies to what Phase 1 actually has, and those versions run:
+§16.2's five items are defined over the backtest engine, which Phase 4 completed.
+**All five are now asserted.**
 
-    §16.2 item                          status at Phase 1
-    1  shuffled target                  LIVE against the sensitivity fit
-    2  random ranking                   pending Phase 4
+    §16.2 item                          status at Phase 4
+    1  shuffled target                  LIVE against the sensitivity fit, and
+                                         against the walk-forward out-of-sample
+    2  random ranking                   LIVE, both halves — earns nothing AND
+                                         still pays cost drag
+                                         (tests/test_backtest.py)
     3  zero signal                      LIVE against the estimator
-    4  cost monotonicity                pending Phase 4
-    5  weight identity                  pending Phase 4
+    4  cost monotonicity                LIVE (tests/test_costs.py)
+    5  weight identity                  LIVE, parameterized by breadth
+                                         (tests/test_portfolio_weights.py)
 
     Additional Phase 1 sanity checks, no §16.2 counterpart:
        scrambled month alignment destroys the oil relationship
@@ -33,12 +34,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from src.forecast_model import ForecastSpec, walk_forward
 from src.metrics import ols_coefficients
+from src.ranking import monthly_ranking_panel
 from src.sensitivity_model import HARD_GATES, fit_sensitivity
-
-PENDING_PHASE_4_BACKTEST = "Phase 4 (src/backtest.py): no backtest engine exists yet"
-PENDING_PHASE_4_COSTS = "Phase 4 (src/costs.py): no cost model exists yet"
-PENDING_PHASE_4_PORTFOLIO = "Phase 4 (src/portfolio.py): no portfolio construction exists yet"
 
 FAST_BOOT = 10
 GATE_PERIOD = "development_plus_validation"
@@ -258,32 +257,59 @@ def test_absolute_beta_identity_holds_exactly(pretest_panel, cfg):
 
 
 # --------------------------------------------------------------------------
-# §16.2 items 2, 4, 5 — no subject until Phase 4
+# §16.2 items 2, 4, 5 — asserted in the Phase 4 files that own their machinery
 # --------------------------------------------------------------------------
+#
+# Each lives next to the code it constrains rather than here, because a test
+# that has to import three modules to state one property is a test nobody
+# maintains. This block records where each one went so the status table above
+# stays checkable:
+#
+#   item 2  tests/test_backtest.py::test_random_rankings_earn_nothing_but_still_pay_costs
+#   item 4  tests/test_costs.py::test_net_return_is_strictly_decreasing_in_the_cost_parameter
+#   item 5  tests/test_portfolio_weights.py::test_weight_identity_holds_in_every_month
 
 
-@pytest.mark.skip(reason=PENDING_PHASE_4_BACKTEST + "; §16.2 item 2")
-def test_random_rankings_earn_nothing_but_still_pay_costs():
-    """Replace rankings with random ones: mean return ~0, cost drag still charged."""
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_shuffled_training_targets_collapse_out_of_sample_performance(
+    pretest_panel, cfg, seed
+):
+    """§16.2 item 1 against the walk-forward — the form it was written for.
 
+    Permute the relative-return series across months, leaving the features where
+    they are, then run the whole walk-forward and score it. The model now trains
+    and is scored on a target that has no time correspondence with anything it
+    can see, so its out-of-sample information coefficient must be
+    indistinguishable from zero. If it is not, information is reaching the
+    prediction through a path this project has not found — which is the only
+    thing this test can tell you, and the reason §16.2 calls it out.
 
-@pytest.mark.skip(reason=PENDING_PHASE_4_COSTS + "; §16.2 item 4")
-def test_net_return_is_strictly_decreasing_in_the_cost_parameter():
-    """Net return must fall monotonically as `c` rises through 0/5/10/20bp (§9.1)."""
-
-
-@pytest.mark.skip(reason=PENDING_PHASE_4_PORTFOLIO + "; §16.2 item 5")
-def test_weight_identity_holds_for_every_breadth():
-    """Dollar-neutral breadths: long +0.5, short -0.5, absolute 1.0.
-
-    Parameterized by breadth (v2.1): `long-only-2` in §12's grid is not
-    dollar-neutral and must assert long = 1.0 with no shorts instead.
+    **This is a leak detector, not a signal detector.** §6.2 says outright that
+    the intact model's R² will be near zero, so "shuffled collapses relative to
+    intact" is not available as a comparison and is not what is asserted. The
+    bound is three standard errors of the mean IC under the shuffled null,
+    computed from the shuffled series itself rather than chosen — a fixed
+    constant here would be a threshold picked to be passed (§2.4).
     """
+    tampered = pretest_panel.copy()
+    rng = np.random.default_rng(seed)
+    targets = [f"rrel_{s}" for s in cfg.sectors]
 
+    # One permutation shared across sectors: the cross-sectional structure of a
+    # month survives, only its correspondence to the features is destroyed.
+    order = rng.permutation(len(tampered))
+    tampered[targets] = tampered[targets].to_numpy()[order]
 
-@pytest.mark.skip(reason=PENDING_PHASE_4_BACKTEST + "; §16.2 item 1, backtest form")
-def test_shuffled_training_targets_collapse_out_of_sample_performance():
-    """The §16.2 item 1 form that needs a walk-forward backtest to express."""
+    walk = walk_forward(tampered, cfg, ForecastSpec(60, "ols"))
+    panel = monthly_ranking_panel(walk)
+
+    mean_ic = panel.ic.mean()
+    standard_error = panel.ic.std(ddof=1) / np.sqrt(len(panel))
+
+    assert abs(mean_ic) < 3 * standard_error, (
+        f"Shuffled targets still gave a mean IC of {mean_ic:+.4f} against a "
+        f"standard error of {standard_error:.4f}. Something is leaking."
+    )
 
 
 def test_every_section_16_2_item_is_accounted_for():

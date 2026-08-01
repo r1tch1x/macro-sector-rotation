@@ -20,10 +20,17 @@ from src.data_loader import (
 
 @pytest.fixture
 def temp_cfg(tmp_path, cfg):
-    """A config pointing at a scratch raw directory."""
+    """A config pointing at a scratch raw directory, with the pin cleared.
+
+    `config.yaml` pins `snapshot_date` to the production pull (v2.8), which is
+    correct for every run script and wrong for these tests: they write their own
+    scratch snapshots under invented dates and are exercising the *mechanics* of
+    resolution, integrity and immutability, not the project's choice of pull. The
+    tests that care about pinning set their own date explicitly.
+    """
     import dataclasses
 
-    return dataclasses.replace(cfg, raw_dir=tmp_path / "raw")
+    return dataclasses.replace(cfg, raw_dir=tmp_path / "raw", snapshot_date=None)
 
 
 def test_write_snapshot_refuses_to_overwrite(temp_cfg):
